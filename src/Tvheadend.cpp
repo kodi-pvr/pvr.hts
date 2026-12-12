@@ -535,7 +535,8 @@ PVR_ERROR CTvheadend::GetChannelStreamProperties(
   if (!params.empty())
     path += "?" + kodi::tools::StringUtils::Join(params, "&");
 
-  const std::string url = m_conn->GetWebURL("%s", path.c_str());
+  // with a ticket the URL carries no credentials
+  const std::string url = ticket.empty() ? m_conn->GetWebURL("%s", path.c_str()) : m_conn->GetTicketWebURL("%s", path.c_str());
 
   properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL, url);
   properties.emplace_back(PVR_STREAM_PROPERTY_ISREALTIMESTREAM, "true");
