@@ -43,6 +43,7 @@ certificate (PEM) in *Trusted certificate*, or enter the SHA-256 fingerprint sho
 (`AB:CD:...`) in *Server certificate fingerprint*, which replaces the chain and host name checks (pinning).
 *Verify server certificate* off accepts any certificate. A failed handshake is logged and notified.
 
-HTTP (HTTP channel streams, images) is not covered by #2408: enable *Use HTTPS* and set the *HTTPS port* (default
-9443, tvheadend/tvheadend#2516) to use https:// for it. Kodi's own HTTP stack cannot use a CA file: for these fetches
-its peer check is switched off for the server when a trusted PEM or fingerprint is set or the verification is off.
+HTTP (WHEP, tickets, recordings, images) is not covered by #2408: enable *Use HTTPS* and set the *HTTPS port*
+(default 9443, tvheadend/tvheadend#2516) to use https:// for it; for inputstream.whep the properties `tls_verify` and
+`ca_file` are set. Kodi's own HTTP stack cannot use a CA file: for images and `/dvrfile` its peer check is switched off
+for the server when a trusted PEM or fingerprint is set or the verification is off.
