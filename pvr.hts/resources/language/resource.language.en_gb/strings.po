@@ -413,15 +413,15 @@ msgid "Predictive tuning"
 msgstr ""
 
 msgctxt "#30401"
-msgid "Number of subscriptions to use"
+msgid "Number of subscriptions to use (WHEP: this minus one channels are prepared)"
 msgstr ""
 
 msgctxt "#30402"
-msgid "Unused subscription close delay (seconds)"
+msgid "Unused subscription close delay (seconds) (WHEP: idle time until the session is closed)"
 msgstr ""
 
 msgctxt "#30403"
-msgid "Use predictive tuning to speedup channel switches"
+msgid "Use predictive tuning to speedup channel switches (HTSP: extra subscriptions, WHEP: prepared channels)"
 msgstr ""
 
 #empty strings from id 30404 to 30449
@@ -488,7 +488,19 @@ msgctxt "#30505"
 msgid "Use HTTP streaming for channels"
 msgstr ""
 
-#empty strings from id 30506 to 30509
+msgctxt "#30506"
+msgid "Streaming transport"
+msgstr ""
+
+msgctxt "#30507"
+msgid "HTSP"
+msgstr ""
+
+msgctxt "#30508"
+msgid "WHEP (WebRTC, experimental)"
+msgstr ""
+
+#empty string 30509
 
 msgctxt "#30510"
 msgid "Recordings"
@@ -498,7 +510,25 @@ msgctxt "#30511"
 msgid "Server based play status"
 msgstr ""
 
-#empty strings from id 30512 to 30599
+#empty strings from id 30512 to 30513
+
+msgctxt "#30514"
+msgid "WHEP: all audio tracks"
+msgstr ""
+
+msgctxt "#30515"
+msgid "On (default): every audio track of the channel that the addon can play is received and listed in Kodi's audio menu (the server offers them by SDP renegotiation, the addon takes them all). Off: only the best track is received: preferred language, normal sound before audio description / clean audio, then E-AC-3 > AC-3 > AAC > MP2, then more channels."
+msgstr ""
+
+msgctxt "#30516"
+msgid "WHEP: preferred audio language (ISO 639-2, e.g. deu, eng)"
+msgstr ""
+
+msgctxt "#30517"
+msgid "Language that ranks a track first (best track, first entry of the audio menu). Empty: Kodi's language."
+msgstr ""
+
+#empty strings from id 30537 to 30599
 
 msgctxt "#30600"
 msgid "Broadcast type"
@@ -532,16 +562,60 @@ msgctxt "#30607"
 msgid "Start before"
 msgstr ""
 
+msgctxt "#30518"
+msgid "Used when the streaming transport is WHEP: the Tvheadend stream profile of the WHEP session. Empty or auto: the server chooses by what the client can decode (passthrough when possible). Other values must be an existing stream profile of the server, e.g. \"webrtc-sw\" (transcoding)."
+msgstr ""
+
+msgctxt "#30519"
+msgid "Only for the HTSP transport. With WHEP the channels are always streamed over the WebRTC connection."
+msgstr ""
+
+msgctxt "#30520"
+msgid "Signal info"
+msgstr ""
+
+msgctxt "#30521"
+msgid "Re-tune channel"
+msgstr ""
+
+msgctxt "#30522"
+msgid "WHEP is not used for %s (%s): using HTSP"
+msgstr ""
+
+msgctxt "#30523"
+msgid "Only for the HTSP transport: the size of the blocks read from the server when playing recordings over HTSP. Recordings played over WHEP are not read in blocks."
+msgstr ""
+
+msgctxt "#30524"
+msgid "Only for the HTSP transport: time without data after which the HTSP stream is reconnected. The WHEP transport watches its media stream by itself."
+msgstr ""
+
+msgctxt "#30525"
+msgid "No channel is playing"
+msgstr ""
+
+msgctxt "#30526"
+msgid "Re-tuning the channel"
+msgstr ""
+
+msgctxt "#30527"
+msgid "WHEP: Adapt to available bandwidth"
+msgstr ""
+
+msgctxt "#30528"
+msgid "On (default): the client reports the bandwidth of the connection to the server (transport-wide congestion control, REMB), which lowers the video bitrate or switches from passthrough to a transcoding profile when the connection is too slow. Off: no bandwidth feedback is sent and the server never adapts the stream."
+msgstr ""
+
 msgctxt "#30529"
 msgid "Encrypted connection to the server failed: %s"
 msgstr ""
 
 msgctxt "#30530"
-msgid "On (default): the certificate and host name of the server are verified (HTSP and the HTTPS fetches of Kodi). Off: nothing is verified, anyone on the path can read and change the traffic; only for a test setup."
+msgid "On (default): the certificate and host name of the server are verified (HTSP, WHEP and the HTTPS fetches of Kodi). Off: nothing is verified, anyone on the path can read and change the traffic; only for a test setup."
 msgstr ""
 
 msgctxt "#30531"
-msgid "PEM file with the certificate of a self-signed server or of a private CA: the HTSP connection is verified against it only. Kodi's own HTTPS fetches (images, HTTP streams) have no CA file option: for them the certificate of this server is NOT verified. Use a certificate of a CA known to Kodi if that matters."
+msgid "PEM file with the certificate of a self-signed server or of a private CA: the HTSP and WHEP connections are verified against it only. Kodi's own HTTPS fetches (images, recordings over HTTP, HTTP streams) have no CA file option: for them the certificate of this server is NOT verified. Use a certificate of a CA known to Kodi if that matters."
 msgstr ""
 
 msgctxt "#30019"
@@ -561,7 +635,7 @@ msgid "Server certificate fingerprint (SHA-256, optional)"
 msgstr ""
 
 msgctxt "#30532"
-msgid "Use https:// for everything over HTTP (HTTP streams, images) with the HTTPS port of tvheadend. Independent of the HTSP encryption."
+msgid "Use https:// for everything over HTTP (WHEP streams, tickets, recordings, images) with the HTTPS port of tvheadend. Independent of the HTSP encryption."
 msgstr ""
 
 msgctxt "#30533"
@@ -570,4 +644,12 @@ msgstr ""
 
 msgctxt "#30534"
 msgid "SHA-256 fingerprint of the HTSP server certificate as shown in the tvheadend web UI (AB:CD:...). If set the server certificate must match it (pinning for a self-signed certificate); the chain and host name are then not checked. Applies to HTSP only."
+msgstr ""
+
+msgctxt "#30535"
+msgid "WHEP: Offer H.265 (HEVC)"
+msgstr ""
+
+msgctxt "#30536"
+msgid "On (default): the client offers H.265 besides H.264 and the server sends HEVC channels as they are, without transcoding (switch it off only if the device cannot decode HEVC). Off: only H.264 is offered, HEVC channels are transcoded by the server."
 msgstr ""
