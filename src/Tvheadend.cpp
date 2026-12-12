@@ -1802,8 +1802,9 @@ bool CTvheadend::FindRecordingForEpg(const kodi::addon::PVREPGTag& tag,
     const Recording& rec = entry.second;
     if (!rec.IsRecording() || rec.GetState() == PVR_TIMER_STATE_CONFLICT_NOK)
       continue; // (IsRecording: completed, aborted, running)
-    // /dvrfile only serves a recording which is complete or in progress
-    if (rec.GetState() != PVR_TIMER_STATE_COMPLETED && rec.GetState() != PVR_TIMER_STATE_RECORDING)
+    // the HTSP transport (/dvrfile) only serves a recording which is complete or in progress
+    if (!m_settings->UseWHEP() && rec.GetState() != PVR_TIMER_STATE_COMPLETED &&
+        rec.GetState() != PVR_TIMER_STATE_RECORDING)
       continue;
     const bool sameEvent = rec.GetEventId() != 0 && rec.GetEventId() == tag.GetUniqueBroadcastId();
     // the real end of the file, or the scheduled one while it still records
@@ -1832,9 +1833,25 @@ bool CTvheadend::FindRecordingForEpg(const kodi::addon::PVREPGTag& tag,
   return true;
 }
 
+bool CTvheadend::EpgInTimeshift(const kodi::addon::PVREPGTag& tag)
+{
+  if (!m_whepActive || m_whepLastChannelId != tag.GetUniqueChannelId())
+    return false;
+  const std::shared_ptr<WHEPDemuxer> whep = Whep();
+  if (!whep)
+    return false;
+  const int64_t behindMs = whep->TimeshiftBehindLiveMs();
+  const int64_t start = tag.GetStartTime(), now = std::time(nullptr);
+  // the programme start must still be in the buffer (a few seconds of margin)
+  return behindMs > 5000 && start <= now && (now - start) * 1000 <= behindMs - 3000;
+}
+
 // EPG catch-up (PVR_ERROR IsEPGTagPlayable / GetEPGTagStreamProperties, Kodi plays the tag with the
 // properties):
-// a recording of the programme exists (finished or running): played from the recording file
+// a) a recording of the programme exists (finished or running): played from the recording, at the
+//    programme start
+// b) the programme lies in the timeshift buffer of the channel which plays: the live stream, moved
+//    to its start
 PVR_ERROR CTvheadend::IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& isPlayable)
 {
   isPlayable = false;
@@ -1843,7 +1860,7 @@ PVR_ERROR CTvheadend::IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& 
   uint32_t id;
   std::string title;
   int64_t off;
-  isPlayable = FindRecordingForEpg(tag, id, title, off);
+  isPlayable = FindRecordingForEpg(tag, id, title, off) || EpgInTimeshift(tag);
   return PVR_ERROR_NO_ERROR;
 }
 
@@ -1855,10 +1872,18 @@ PVR_ERROR CTvheadend::GetEPGTagStreamProperties(
   int64_t off = 0;
   if (FindRecordingForEpg(tag, id, title, off))
   {
-    // the recording file over tvheadend's HTTP server (a growing file while it records); the
+    if (m_settings->UseWHEP() &&
+        WhepRecordingProperties(std::to_string(id), title, off, properties) == PVR_ERROR_NO_ERROR)
+    {
+      Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u at %lld ms over WHEP", id,
+                  static_cast<long long>(off));
+      return PVR_ERROR_NO_ERROR;
+    }
+    // HTSP: the recording file over tvheadend's HTTP server (a growing file while it records); the
     // programme starts after the pre-padding, Kodi has no property to start playback at an offset
-    // for it.
-    // A short-lived ticket for this recording (getTicket dvrId), no credentials in the URL
+    // for it
+    properties.clear();
+    // a short-lived ticket for this recording (getTicket dvrId), no credentials in the URL
     const std::string ticket = GetDvrTicket(id);
     if (ticket.empty())
     {
@@ -1870,6 +1895,17 @@ PVR_ERROR CTvheadend::GetEPGTagStreamProperties(
                             m_conn->GetTicketWebURL("/dvrfile/%u?ticket=%s", id,
                                                     kodi::network::URLEncode(ticket).c_str()));
     Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u over HTTP", id);
+    return PVR_ERROR_NO_ERROR;
+  }
+  if (EpgInTimeshift(tag))
+  {
+    // play the channel as live (PVR_STREAM_PROPERTY_EPGPLAYBACKASLIVE: Kodi opens the channel
+    // stream), and move the stream to the programme start once it is open
+    m_epgSeekUtc = tag.GetStartTime();
+    m_epgSeekSetAt = std::time(nullptr);
+    properties.emplace_back(PVR_STREAM_PROPERTY_EPGPLAYBACKASLIVE, "true");
+    Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: programme at %lld inside the timeshift buffer",
+                static_cast<long long>(tag.GetStartTime()));
     return PVR_ERROR_NO_ERROR;
   }
   return PVR_ERROR_NOT_IMPLEMENTED;
@@ -3836,6 +3872,10 @@ bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
     m_whepAborted = false;
     if (OpenWHEP(chn))
     {
+      const int64_t seekUtc = m_epgSeekUtc.exchange(0);
+      if (seekUtc > 0 && std::time(nullptr) - m_epgSeekSetAt < 30)
+        if (const std::shared_ptr<WHEPDemuxer> w = Whep())
+          w->SeekToWallTime(seekUtc); // catch-up inside the timeshift buffer
       m_whepActive = true;
       m_streamchange = false;
       m_playingLiveStream = true;
