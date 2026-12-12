@@ -171,14 +171,18 @@ bool IsIPv6NumericHost(const std::string& str)
 
 } // unnamed namespace
 
-std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+std::string HTSPConnection::BuildWebURL(bool credentials, const char* fmt, va_list va) const
 {
   // Generate the authentication string (user:pass@)
-  std::string auth = m_settings->GetUsername();
-  if (!(auth.empty() || m_settings->GetPassword().empty()))
-    auth += ":" + m_settings->GetPassword();
-  if (!auth.empty())
-    auth += "@";
+  std::string auth;
+  if (credentials)
+  {
+    auth = m_settings->GetUsername();
+    if (!(auth.empty() || m_settings->GetPassword().empty()))
+      auth += ":" + m_settings->GetPassword();
+    if (!auth.empty())
+      auth += "@";
+  }
 
   const char* proto = m_settings->GetUseHTTPS() ? "https" : "http";
   bool isIPv6 = IsIPv6NumericHost(m_settings->GetHostname());
@@ -186,13 +190,9 @@ std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
       "%s://%s%s%s%s:%d", proto, auth.c_str(), isIPv6 ? "[" : "", m_settings->GetHostname().c_str(),
       isIPv6 ? "]" : "", m_settings->GetPortHTTP());
 
-  va_list va;
-
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
-  va_start(va, fmt);
   url += m_webRoot;
   url += kodi::tools::StringUtils::FormatV(fmt, va);
-  va_end(va);
 
   // Kodi's own HTTP stack fetches these URLs (images, /dvrfile, streams) with its CA bundle. CurlFile has no option for a
   // CA file (only the global cainfo of advancedsettings / its bundled cacert.pem): when verification is switched off,
@@ -210,6 +210,24 @@ std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
                   "no CA file option): the server certificate is not verified for them. Use a certificate of a CA known "
                   "to Kodi (advancedsettings cainfo) to avoid this");
   }
+  return url;
+}
+
+std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(true, fmt, va);
+  va_end(va);
+  return url;
+}
+
+std::string HTSPConnection::GetTicketWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(false, fmt, va);
+  va_end(va);
   return url;
 }
 
