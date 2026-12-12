@@ -8,11 +8,6 @@
           <default>127.0.0.1</default>
           <control type="edit" format="string" />
         </setting>
-        <setting id="https" type="boolean" label="30011" help="-1">
-          <level>0</level>
-          <default>false</default>
-          <control type="toggle"/>
-        </setting>
         <setting id="http_port" type="integer" label="30002">
           <level>0</level>
           <default>9981</default>
@@ -21,6 +16,24 @@
             <step>1</step>
             <maximum>65535</maximum>
           </constraints>
+          <control type="edit" format="integer" />
+        </setting>
+        <setting id="https" type="boolean" label="30011" help="30532">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="https_port" type="integer" label="30016">
+          <level>0</level>
+          <default>9443</default>
+          <constraints>
+            <minimum>1</minimum>
+            <step>1</step>
+            <maximum>65535</maximum>
+          </constraints>
+          <dependencies>
+            <dependency type="enable" setting="https" operator="is">true</dependency>
+          </dependencies>
           <control type="edit" format="integer" />
         </setting>
         <setting id="htsp_port" type="integer" label="30003">
@@ -32,6 +45,67 @@
             <maximum>65535</maximum>
           </constraints>
           <control type="edit" format="integer" />
+        </setting>
+        <setting id="encryption" type="integer" label="30014" help="30533">
+          <level>0</level>
+          <default>1</default> <!-- If offered by the server -->
+          <constraints>
+            <options>
+              <option label="30019">0</option> <!-- Off -->
+              <option label="30020">1</option> <!-- If offered by the server -->
+              <option label="30021">2</option> <!-- Required -->
+            </options>
+          </constraints>
+          <control type="list" format="string" />
+        </setting>
+        <setting id="tls_verify" type="boolean" label="30017" help="30530">
+          <level>0</level>
+          <default>true</default>
+          <dependencies>
+            <dependency type="enable" setting="encryption" operator="!is">0</dependency>
+          </dependencies>
+          <control type="toggle"/>
+        </setting>
+        <setting id="tls_ca" type="path" label="30018" help="30531">
+          <level>0</level>
+          <default></default>
+          <constraints>
+            <allowempty>true</allowempty>
+            <writable>false</writable>
+          </constraints>
+          <dependencies>
+            <dependency type="enable" setting="encryption" operator="!is">0</dependency>
+          </dependencies>
+          <control type="button" format="file">
+            <heading>30018</heading>
+          </control>
+        </setting>
+        <setting id="tls_fingerprint" type="string" label="30022" help="30534">
+          <level>0</level>
+          <default></default>
+          <constraints>
+            <allowempty>true</allowempty>
+          </constraints>
+          <dependencies>
+            <dependency type="enable" setting="encryption" operator="!is">0</dependency>
+          </dependencies>
+          <control type="edit" format="string" />
+        </setting>
+        <setting id="https_port_migrated" type="boolean" label="-1">
+          <visible>false</visible>
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <!-- fingerprint learned on first use (tls_fingerprint differs from it: entered by the user) -->
+        <setting id="tls_fingerprint_learned" type="string" label="-1">
+          <visible>false</visible>
+          <level>0</level>
+          <default></default>
+          <constraints>
+            <allowempty>true</allowempty>
+          </constraints>
+          <control type="edit" format="string" />
         </setting>
         <setting id="user" type="string" label="30004">
           <level>0</level>
