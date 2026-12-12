@@ -33,6 +33,7 @@ extern "C"
 #include "kodi/addon-instance/PVR.h"
 #include "kodi/tools/Thread.h"
 
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -132,6 +133,12 @@ public:
                              time_t end,
                              kodi::addon::PVREPGTagsResultSet& results) override;
   PVR_ERROR SetEPGMaxFutureDays(int futureDays) override;
+  PVR_ERROR SetEPGMaxPastDays(int pastDays) override;
+  PVR_ERROR IsEPGTagRecordable(const kodi::addon::PVREPGTag& tag, bool& isRecordable) override;
+  PVR_ERROR IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& isPlayable) override;
+  PVR_ERROR GetEPGTagStreamProperties(
+      const kodi::addon::PVREPGTag& tag,
+      std::vector<kodi::addon::PVRStreamProperty>& properties) override;
 
   void GetLivetimeValues(std::vector<kodi::addon::PVRTypeIntValue>& lifetimeValues) const;
 
@@ -141,6 +148,9 @@ private:
   uint32_t GetNextUnnumberedChannelNumber();
   std::string GetImageURL(const char* str);
   std::string GetStreamTicket(uint32_t channelId);
+  std::string GetDvrTicket(uint32_t dvrId);
+  /// a finished or running recording of the programme: its id, and the position of the programme start in it (ms)
+  bool FindRecordingForEpg(const kodi::addon::PVREPGTag& tag, uint32_t& id, std::string& title, int64_t& offsetMs);
 
   /**
    * Queries the server for available DVR configurations and populates m_dvrConfigs
@@ -307,6 +317,7 @@ public:
   tvheadend::AutoRecordings m_autoRecordings;
 
   int m_epgMaxDays;
+  std::atomic<int> m_epgMaxPastDays;
 
   bool m_playingLiveStream;
 };
