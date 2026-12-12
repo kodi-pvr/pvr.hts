@@ -13,23 +13,36 @@
 #include "tvheadend/HTSPMessage.h"
 #include "tvheadend/HTSPVFS.h"
 #include "tvheadend/InstanceSettings.h"
+#include "tvheadend/KodiHttp.h"
+#include "tvheadend/WHEPDemuxer.h"
 #include "tvheadend/utilities/LifetimeMapper.h"
 #include "tvheadend/utilities/Logger.h"
 #include "tvheadend/utilities/Utilities.h"
 
 #include "kodi/General.h"
 #include "kodi/Network.h"
+#include "kodi/gui/dialogs/TextViewer.h"
 #include "kodi/tools/StringUtils.h"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <thread>
 
 using namespace tvheadend;
 using namespace tvheadend::entity;
 using namespace tvheadend::utilities;
+
+namespace
+{
+/// channel menu: signal and descramble info of the playing channel
+constexpr unsigned int HOOK_SIGNAL_INFO = 1;
+constexpr unsigned int HOOK_RETUNE = 2; ///< channel menu: re-tune the playing channel
+} // namespace
 
 CTvheadend::CTvheadend(const kodi::addon::IInstanceInfo& instance)
   : kodi::addon::CInstancePVRClient(instance),
@@ -46,6 +59,8 @@ CTvheadend::CTvheadend(const kodi::addon::IInstanceInfo& instance)
     m_playingLiveStream(false)
 {
   m_epgMaxPastDays = EpgMaxPastDays();
+  AddMenuHook(kodi::addon::PVRMenuhook(HOOK_SIGNAL_INFO, 30520, PVR_MENUHOOK_CHANNEL));
+  AddMenuHook(kodi::addon::PVRMenuhook(HOOK_RETUNE, 30521, PVR_MENUHOOK_CHANNEL));
   m_dmx.reserve(m_settings->GetTotalTuners());
   for (int i = 0; i < 1 || i < m_settings->GetTotalTuners(); i++)
   {
@@ -72,6 +87,8 @@ void CTvheadend::Start()
 
 void CTvheadend::Stop()
 {
+  if (auto whep = Whep())
+    whep->Shutdown();
   for (auto* dmx : m_dmx)
     dmx->Close();
 
@@ -2028,8 +2045,24 @@ PVR_ERROR CTvheadend::GetStreamReadChunkSize(int& chunksize)
   return PVR_ERROR_NO_ERROR;
 }
 
+bool CTvheadend::CanPauseStream()
+{
+  if (m_whepActive)
+    return m_whep && m_whep->CanTimeshift();
+  return HasCapability("timeshift");
+}
+
+bool CTvheadend::CanSeekStream()
+{
+  if (m_whepActive)
+    return m_whep && m_whep->CanTimeshift();
+  return HasCapability("timeshift");
+}
+
 bool CTvheadend::IsRealTimeStream()
 {
+  if (m_whepActive)
+    return m_whep->IsRealTimeStream();
   return m_dmx_active->IsRealTimeStream();
 }
 
@@ -2096,11 +2129,19 @@ void CTvheadend::ConnectionStateChange(const std::string& connectionString,
                                        PVR_CONNECTION_STATE newState,
                                        const std::string& message)
 {
+  if (newState == PVR_CONNECTION_STATE_CONNECTED)
+    m_whepNoIdPath = false; // the server may have been upgraded
   kodi::addon::CInstancePVRClient::ConnectionStateChange(connectionString, newState, message);
 }
 
 void CTvheadend::CloseExpiredSubscriptions()
 {
+  // the WHEP session is kept for quick zapping, but not forever
+  if (!m_whepActive)
+    if (auto whep = Whep())
+      whep->ExpireIdle(
+          m_settings->GetPretunerEnabled() ? std::max(5, m_settings->GetPreTunerCloseDelay()) : 30);
+
   // predictive tuning active?
   if (m_dmx.size() > 1)
   {
@@ -3434,6 +3475,59 @@ void CTvheadend::PredictiveTune(uint32_t fromChannelId, uint32_t toChannelId)
     TuneOnOldest(predictedChannelId);
 }
 
+// The channel as the WHEP endpoint addresses it (/whep/channel/<ref>): its number for a numbered
+// channel (works with every server), else id-<HTSP channel id> (channels without a number, e.g.
+// IPTV; newer servers only: an older one answers 404, then noIdPath is remembered and such channels
+// use HTSP, until the next reconnect to the server).
+bool CTvheadend::WhepChannelRef(uint32_t channelId, std::string& ref, bool& byId)
+{
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  auto it = m_channels.find(channelId);
+  if (it == m_channels.end())
+    return false;
+  byId = false;
+  if (it->second.GetNum() != 0 && it->second.GetNum() < UNNUMBERED_CHANNEL)
+  {
+    ref = std::to_string(it->second.GetNum());
+    if (it->second.GetNumMinor() != 0)
+      ref += "." + std::to_string(it->second.GetNumMinor());
+    return true;
+  }
+  if (m_whepNoIdPath)
+    return false;
+  ref = "id-" + std::to_string(channelId);
+  byId = true;
+  return true;
+}
+
+/* Prepared channels for WHEP: the server keeps the channels Kodi will most likely zap to ready
+ * (prepared subscription with a GOP cache). Only with predictive tuning enabled (pretuner_enabled,
+ * the same switch as for HTSP): at most total_tuners - 1 neighbours, from the same predictor as for
+ * HTSP. */
+void CTvheadend::WhepPrepare(uint32_t fromChannelId, uint32_t toChannelId)
+{
+  const int maxPrepared = m_settings->GetPretunerEnabled() ? m_settings->GetTotalTuners() - 1 : 0;
+  if (maxPrepared <= 0)
+  {
+    m_whep->Prepare({}); // nothing is prepared (and nothing is re-sent after a reconnect)
+    return;
+  }
+  std::vector<std::string> numbers;
+  {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (uint32_t id :
+         m_channelTuningPredictor.PredictAdjacentChannelIds(fromChannelId, toChannelId))
+    {
+      std::string ref;
+      bool byId;
+      if (id != toChannelId && static_cast<int>(numbers.size()) < maxPrepared &&
+          WhepChannelRef(id, ref, byId))
+        numbers.push_back(ref);
+    }
+  }
+  m_whep->Prepare(numbers);
+}
+
 std::string CTvheadend::GetDvrTicket(uint32_t dvrId)
 {
   htsmsg_t* m = htsmsg_create_map();
@@ -3451,8 +3545,208 @@ std::string CTvheadend::GetDvrTicket(uint32_t dvrId)
   return ticket;
 }
 
+std::string CTvheadend::GetWhepTicket()
+{
+  // HTSP is reconnecting (server restart): give it a moment to come back, but never wait for it
+  // (the ticket is only an optimization, the transport falls back to HTTP authentication).
+  // SendAndWait would wait for the registration up to the connect timeout.
+  for (int i = 0; i < 5 && !m_conn->IsReady(); i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  if (!m_conn->IsReady())
+    return {};
+
+  htsmsg_t* m = htsmsg_create_map();
+  htsmsg_add_u32(m, "whep", 1);
+
+  {
+    std::unique_lock<std::recursive_mutex> lock(m_conn->Mutex());
+    m = m_conn->SendAndWait(lock, "getTicket", m);
+  }
+  if (!m)
+    return {}; // older server without WHEP tickets: the transport uses HTTP authentication
+
+  std::string ticket;
+  const char* str = htsmsg_get_str(m, "ticket");
+  if (str)
+    ticket = str;
+  htsmsg_destroy(m);
+  return ticket;
+}
+
+void CTvheadend::NotifyWhepFallback(const std::string& what, const std::string& reason)
+{
+  if (m_whepFallbackNotified.exchange(true))
+    return; // once until WHEP has worked again
+  const std::string r = reason.empty() ? "unknown reason" : reason;
+  kodi::QueueFormattedNotification(QUEUE_WARNING, kodi::addon::GetLocalizedString(30522).c_str(),
+                                   what.c_str(), r.c_str());
+}
+
+// text of the "Signal info" channel menu entry: the last signal / descramble data of the playing
+// channel, from the WHEP events or the HTSP subscription (the same data Kodi's codec info shows)
+std::string CTvheadend::SignalInfoText()
+{
+  if (!m_playingLiveStream)
+    return kodi::addon::GetLocalizedString(30525);
+  kodi::addon::PVRSignalStatus sig;
+  kodi::addon::PVRDescrambleInfo di;
+  if (m_whepActive)
+  {
+    m_whep->CurrentSignal(sig);
+    m_whep->CurrentDescrambleInfo(di);
+  }
+  else
+  {
+    m_dmx_active->CurrentSignal(sig);
+    m_dmx_active->CurrentDescrambleInfo(di);
+  }
+  auto pct = [](int v) { return std::to_string(v * 100 / 65535) + " %"; };
+  char buf[160];
+  std::string t = std::string("Transport: ") + (m_whepActive ? "WHEP (WebRTC)" : "HTSP") + "\n";
+  if (!sig.GetAdapterName().empty())
+    t += "Adapter: " + sig.GetAdapterName() + "\n";
+  if (!sig.GetServiceName().empty())
+    t += "Service: " + sig.GetServiceName() + "\n";
+  if (!sig.GetAdapterStatus().empty())
+    t += "Status: " + sig.GetAdapterStatus() + "\n";
+  t += "Signal: " + pct(sig.GetSignal()) + "\nSNR: " + pct(sig.GetSNR()) + "\n";
+  snprintf(buf, sizeof(buf), "BER: %ld\nUNC: %ld\n", sig.GetBER(), sig.GetUNC());
+  t += buf;
+  if (di.GetCAID() != 0 || di.GetECMTime() != 0)
+  {
+    snprintf(buf, sizeof(buf),
+             "\nDescrambling\nCAID: 0x%04X  Provider: 0x%X  PID: %d\nECM time: %d ms  Hops: %d\n",
+             di.GetCAID(), di.GetProviderID(), di.GetPID(), di.GetECMTime(), di.GetHops());
+    t += buf;
+    if (!di.GetCardSystem().empty())
+      t += "Card system: " + di.GetCardSystem() + "\n";
+    if (!di.GetReader().empty())
+      t += "Reader: " + di.GetReader() + "\n";
+    if (!di.GetFrom().empty())
+      t += "From: " + di.GetFrom() + "\n";
+    if (!di.GetProtocol().empty())
+      t += "Protocol: " + di.GetProtocol() + "\n";
+  }
+  else
+    t += "\nNo descrambling info (free-to-air channel or no key yet)\n";
+  return t;
+}
+
+PVR_ERROR CTvheadend::CallChannelMenuHook(const kodi::addon::PVRMenuhook& menuhook,
+                                          const kodi::addon::PVRChannel& item)
+{
+  const bool playing =
+      m_playingLiveStream && (m_whepActive ? m_whepLastChannelId == item.GetUniqueId()
+                                           : m_dmx_active->GetChannelId() == item.GetUniqueId());
+  if (menuhook.GetHookId() == HOOK_SIGNAL_INFO)
+  {
+    if (!playing)
+    {
+      kodi::QueueNotification(QUEUE_INFO, "", kodi::addon::GetLocalizedString(30525));
+      return PVR_ERROR_NO_ERROR;
+    }
+    kodi::gui::dialogs::TextViewer::Show(item.GetChannelName(), SignalInfoText());
+    return PVR_ERROR_NO_ERROR;
+  }
+  if (menuhook.GetHookId() == HOOK_RETUNE)
+  {
+    if (!playing)
+    {
+      kodi::QueueNotification(QUEUE_INFO, "", kodi::addon::GetLocalizedString(30525));
+      return PVR_ERROR_NO_ERROR;
+    }
+    if (m_whepActive)
+      m_whep->Retune();
+    else
+      // the demux thread re-subscribes (DemuxRead): not underneath its own Read() from the menu
+      // thread
+      m_retuneRequested = true;
+    kodi::QueueNotification(QUEUE_INFO, "", kodi::addon::GetLocalizedString(30526));
+    return PVR_ERROR_NO_ERROR;
+  }
+  return PVR_ERROR_NOT_IMPLEMENTED;
+}
+
+bool CTvheadend::OpenWHEP(const kodi::addon::PVRChannel& chn)
+{
+  std::string number;
+  bool byId = false;
+  if (!WhepChannelRef(chn.GetUniqueId(), number, byId))
+  {
+    Logger::Log(LogLevel::LEVEL_INFO, "whep: channel %u has no usable channel number, using HTSP",
+                chn.GetUniqueId());
+    NotifyWhepFallback(chn.GetChannelName(), "the channel has no usable channel number");
+    return false;
+  }
+  std::shared_ptr<WHEPDemuxer> whep = Whep();
+  if (!whep)
+  {
+    whep = std::make_shared<WHEPDemuxer>(
+        m_settings, *this, [this] { return GetWhepTicket(); },
+        [this] { return m_conn->GetWebRoot(); });
+#ifdef HTS_ENABLE_WHEP
+    whep->SetHttpFn(KodiHttp);
+#endif
+    std::lock_guard<std::mutex> lk(m_whepPtrMutex);
+    m_whep = whep;
+  }
+  if (!whep->Open(number))
+  {
+    if (whep->Aborted())
+    {
+      // Kodi is closing the player: nothing to fall back to
+      Logger::Log(LogLevel::LEVEL_INFO, "whep: open of channel %s aborted", number.c_str());
+      m_whepAborted = true;
+      return false;
+    }
+    std::string le = whep->LastError();
+    for (char& c : le)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (byId && (le.find("http 404") != std::string::npos ||
+                 le.find("unknown channel") != std::string::npos ||
+                 le.find("no such channel") != std::string::npos ||
+                 le.find("not found") != std::string::npos))
+    {
+      // an older server: no id-<channel id> addressing
+      m_whepNoIdPath = true;
+      Logger::Log(
+          LogLevel::LEVEL_INFO,
+          "whep: the server does not know %s (older tvheadend), channels without a number use HTSP",
+          number.c_str());
+      NotifyWhepFallback(chn.GetChannelName(), "the channel has no usable channel number");
+      return false;
+    }
+    Logger::Log(LogLevel::LEVEL_WARNING, "whep: unable to stream channel %s, falling back to HTSP",
+                number.c_str());
+    NotifyWhepFallback(chn.GetChannelName(), whep->LastError());
+    return false;
+  }
+  m_whepFallbackNotified = false; // WHEP works: the next fallback is news again
+  WhepPrepare(m_whepLastChannelId ? m_whepLastChannelId : chn.GetUniqueId(), chn.GetUniqueId());
+  m_whepLastChannelId = chn.GetUniqueId();
+  return true;
+}
+
 bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
 {
+  m_whepActive = false;
+  m_retuneRequested = false; // meant for the previous stream
+  if (m_settings->UseWHEP())
+  {
+    DropAITReplay();
+    m_whepAborted = false;
+    if (OpenWHEP(chn))
+    {
+      m_whepActive = true;
+      m_streamchange = false;
+      m_playingLiveStream = true;
+      return true;
+    }
+    if (m_whepAborted)
+      // an abort is not a failure of the transport: no HTSP subscription on a closing player
+      return false;
+  }
+
   HTSPDemuxer* oldest = m_dmx[0];
 
   if (m_dmx.size() == 1)
@@ -3515,6 +3809,17 @@ bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
 
 DEMUX_PACKET* CTvheadend::DemuxRead()
 {
+  if (m_whepActive)
+    return m_whep->Read();
+
+  if (m_retuneRequested.exchange(false) && m_playingLiveStream)
+  {
+    if (!m_dmx_active->Open(m_dmx_active->GetChannelId(), m_dmx.size() == 1
+                                                              ? SUBSCRIPTION_WEIGHT_SERVERCONF
+                                                              : SUBSCRIPTION_WEIGHT_NORMAL))
+      Logger::Log(LogLevel::LEVEL_ERROR, "re-tune of the playing channel failed");
+  }
+
   DEMUX_PACKET* pkt = nullptr;
 
   if (m_streamchange)
@@ -3552,6 +3857,14 @@ void CTvheadend::CloseLiveStream()
 {
   DropAITReplay();
 
+  if (m_whepActive)
+  {
+    m_whepActive = false;
+    m_whep->Close();
+    m_playingLiveStream = false;
+    return;
+  }
+
   // If predictive tuning is active, demuxers will be closed automatically once they are expired.
   if (m_dmx.size() == 1)
     m_dmx_active->Close();
@@ -3562,12 +3875,21 @@ void CTvheadend::CloseLiveStream()
 void CTvheadend::DemuxFlush()
 {
   DropAITReplay();
+  if (m_whepActive)
+  {
+    m_whep->Flush();
+    return;
+  }
   m_dmx_active->Flush();
 }
 
 void CTvheadend::DemuxAbort()
 {
   DropAITReplay();
+  if (auto whep = Whep())
+    whep->Abort();
+  if (m_whepActive)
+    return;
   // If predictive tuning is active, demuxers will be closed/aborted automatically once they are expired.
   if (m_dmx.size() == 1)
     m_dmx_active->Abort();
@@ -3582,46 +3904,70 @@ void CTvheadend::DropAITReplay()
 
 bool CTvheadend::SeekTime(double time, bool backward, double& startpts)
 {
+  if (m_whepActive)
+    return m_whep->SeekTime(time, backward, startpts);
   return m_dmx_active->Seek(time, backward, startpts);
 }
 
 void CTvheadend::SetSpeed(int speed)
 {
+  if (m_whepActive)
+  {
+    m_whep->SetSpeed(speed);
+    return;
+  }
   m_dmx_active->Speed(speed);
 }
 
 void CTvheadend::FillBuffer(bool mode)
 {
+  if (m_whepActive)
+    return;
   m_dmx_active->FillBuffer(mode);
 }
 
 PVR_ERROR CTvheadend::GetStreamProperties(std::vector<kodi::addon::PVRStreamProperties>& streams)
 {
+  if (m_whepActive)
+    return m_whep->CurrentStreams(streams);
   return m_dmx_active->CurrentStreams(streams);
 }
 
 PVR_ERROR CTvheadend::GetSignalStatus(int channelUid, kodi::addon::PVRSignalStatus& sig)
 {
+  if (m_whepActive)
+    return m_whep->CurrentSignal(sig);
   return m_dmx_active->CurrentSignal(sig);
 }
 
 PVR_ERROR CTvheadend::GetDescrambleInfo(int channelUid, kodi::addon::PVRDescrambleInfo& info)
 {
+  if (m_whepActive)
+    return m_whep->CurrentDescrambleInfo(info);
   return m_dmx_active->CurrentDescrambleInfo(info);
 }
 
 void CTvheadend::PauseStream(bool paused)
 {
+  if (m_whepActive)
+  {
+    m_whep->PauseStream(paused);
+    return;
+  }
   m_dmx_active->Pause(paused);
 }
 
 bool CTvheadend::IsTimeshifting()
 {
+  if (m_whepActive)
+    return m_whep->IsTimeshifting();
   return m_dmx_active->IsTimeShifting();
 }
 
 PVR_ERROR CTvheadend::GetStreamTimes(kodi::addon::PVRStreamTimes& times)
 {
+  if (m_whepActive)
+    return m_whep->GetStreamTimes(times);
   if (m_playingLiveStream)
   {
     return m_dmx_active->GetStreamTimes(times);
