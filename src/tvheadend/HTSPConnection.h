@@ -86,6 +86,9 @@ private:
   void Register();
   void AbortPendingRequests();
   bool ReadMessage();
+  bool NegotiateEncryption(std::string& error, bool& tlsFailure);
+  htsmsg_t* ReadPlainMessage(int timeoutMs);
+  bool SendPlainMessage(htsmsg_t* msg);
   bool SendHello(std::unique_lock<std::recursive_mutex>& lock);
   bool SendAuth(std::unique_lock<std::recursive_mutex>& lock,
                 const std::string& u,
@@ -134,6 +137,7 @@ private:
   PVR_CONNECTION_STATE m_state;
 
   std::atomic<bool> m_stopProcessing = false;
+  std::string m_lastTlsError; ///< last TLS failure reason notified (Process thread only)
 };
 
 } // namespace tvheadend
