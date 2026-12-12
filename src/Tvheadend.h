@@ -233,6 +233,8 @@ public:
   bool HasCapability(const std::string& capability) const;
   PVR_ERROR OnSystemSleep() override;
   PVR_ERROR OnSystemWake() override;
+  PVR_ERROR OnPowerSavingActivated() override;
+  PVR_ERROR OnPowerSavingDeactivated() override;
 
   /*
    * Demuxer
@@ -319,5 +321,5 @@ public:
   int m_epgMaxDays;
   std::atomic<int> m_epgMaxPastDays;
 
-  bool m_playingLiveStream;
+  std::atomic<bool> m_playingLiveStream; ///< read by the power saving thread, written by the demux / UI threads
 };

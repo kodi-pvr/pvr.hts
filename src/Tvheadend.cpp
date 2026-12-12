@@ -1863,6 +1863,29 @@ PVR_ERROR CTvheadend::OnSystemSleep()
   return PVR_ERROR_NO_ERROR;
 }
 
+// Power saving (screen saver / display off): nothing that is playing is touched and the HTSP connection stays
+// (EPG, timers and recordings go on). Idle resources go: the lingering subscriptions of predictive tuning. A new zap
+// sets everything up again.
+PVR_ERROR CTvheadend::OnPowerSavingActivated()
+{
+  if (!m_playingLiveStream)
+    for (auto* dmx : m_dmx)
+      dmx->Close();
+  else
+    for (auto* dmx : m_dmx)
+      if (dmx != m_dmx_active)
+        dmx->Close();
+  Logger::Log(LogLevel::LEVEL_DEBUG, "power saving activated: idle subscriptions closed");
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::OnPowerSavingDeactivated()
+{
+  // the HTSP connection reconnects by itself; predictive tuning comes back with the next zap
+  Logger::Log(LogLevel::LEVEL_DEBUG, "power saving deactivated");
+  return PVR_ERROR_NO_ERROR;
+}
+
 PVR_ERROR CTvheadend::OnSystemWake()
 {
   m_conn->OnWake();
