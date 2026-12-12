@@ -125,6 +125,11 @@ void InstanceSettings::ReadSettings()
   /* Streaming */
   SetStreamingProfile(ReadStringSetting("streaming_profile", DEFAULT_STREAMING_PROFILE));
   SetStreamingHTTP(ReadBoolSetting("streaming_http", DEFAULT_STREAMING_HTTP));
+  SetStreamingTransport(ReadIntSetting("streaming_transport", 0));
+  m_bWhepAudioTracks = ReadBoolSetting("whep_audio_tracks", true);
+  m_bWhepBandwidthAdaptation = ReadBoolSetting("whep_bandwidth_adaptation", true);
+  m_bWhepOfferH265 = ReadBoolSetting("whep_offer_h265", true);
+  m_strWhepAudioLang = ReadStringSetting("whep_audio_lang", "");
   SetStreamStalledThreshold(
       ReadIntSetting("stream_stalled_threshold", DEFAULT_STREAM_STALLED_THRESHOLD));
 
@@ -279,6 +284,16 @@ ADDON_STATUS InstanceSettings::SetSetting(const std::string& key,
     return SetStringSetting(GetStreamingProfile(), value);
   else if (key == "streaming_http")
     return SetBoolSetting(GetStreamingHTTP(), value);
+  else if (key == "streaming_transport")
+    return SetIntSetting(GetStreamingTransport(), value);
+  else if (key == "whep_bandwidth_adaptation")
+    return SetBoolSetting(m_bWhepBandwidthAdaptation, value);
+  else if (key == "whep_offer_h265")
+    return SetBoolSetting(m_bWhepOfferH265, value);
+  else if (key == "whep_audio_tracks")
+    return SetBoolSetting(m_bWhepAudioTracks, value);
+  else if (key == "whep_audio_lang")
+    return SetStringSetting(m_strWhepAudioLang, value);
   else if (key == "stream_stalled_threshold")
     return SetIntSetting(GetStreamStalledThreshold(), value);
   /* Default dvr settings */
