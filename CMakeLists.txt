@@ -14,6 +14,38 @@ set(HTS_SOURCES src/addon.h
                 src/Tvheadend.cpp
                 src/Tvheadend.h)
 
+# WHEP (WebRTC) transport: static OpenSSL, libdatachannel with libjuice/libsrtp/usrsctp, include/ and lib/ below one prefix:
+#  - Kodi's addon build system (cmake/addons) builds them from depends/common into ADDON_DEPENDS_PATH, which is part of
+#    CMAKE_PREFIX_PATH (default)
+#  - a prebuilt prefix can be given explicitly through WHEP_DEPS_PREFIX (cache or environment variable)
+if(DEFINED ENV{WHEP_DEPS_PREFIX})
+  set(WHEP_DEPS_PREFIX "$ENV{WHEP_DEPS_PREFIX}")
+elseif(NOT WHEP_DEPS_PREFIX)
+  find_library(WHEP_DATACHANNEL_LIB NAMES datachannel PATH_SUFFIXES lib NO_CACHE)
+  if(WHEP_DATACHANNEL_LIB)
+    get_filename_component(_whep_libdir "${WHEP_DATACHANNEL_LIB}" DIRECTORY)
+    get_filename_component(WHEP_DEPS_PREFIX "${_whep_libdir}/.." ABSOLUTE)
+  else()
+    set(WHEP_DEPS_PREFIX "${PROJECT_SOURCE_DIR}/../deps/android-armv7")
+  endif()
+endif()
+foreach(_lib datachannel juice srtp2 usrsctp ssl crypto)
+  if(NOT EXISTS "${WHEP_DEPS_PREFIX}/lib/lib${_lib}.a")
+    message(FATAL_ERROR "WHEP dependency lib${_lib}.a not found in ${WHEP_DEPS_PREFIX}/lib (depends/common via Kodi's addon build, or WHEP_DEPS_PREFIX)")
+  endif()
+endforeach()
+include_directories(${WHEP_DEPS_PREFIX}/include)
+# the shared WHEP client (RFC 9725 transport) of inputstream.whep: built by Kodi's addon build system from
+# depends/common/whep-client (static library + whep-clientConfig.cmake in the same prefix). For development it can
+# be used straight from a checkout: -DWHEP_CLIENT_SOURCE_DIR=<inputstream.whep>/lib/whep-client
+if(WHEP_CLIENT_SOURCE_DIR)
+  add_subdirectory(${WHEP_CLIENT_SOURCE_DIR} whep-client)
+else()
+  find_package(whep-client CONFIG REQUIRED)
+endif()
+# keep every symbol of the static dependencies private to the addon
+add_compile_options(-fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
+
 set(HTS_SOURCES_AAC
                 src/aac/BitStream.cpp
                 src/aac/BitStream.h
@@ -150,8 +182,17 @@ list(APPEND HTS_SOURCES
 add_subdirectory(lib/libhts
                  lib/kissnet)
 
-set(DEPLIBS hts)
+set(DEPLIBS hts
+            whep-client
+            ${WHEP_DEPS_PREFIX}/lib/libdatachannel.a
+            ${WHEP_DEPS_PREFIX}/lib/libjuice.a
+            ${WHEP_DEPS_PREFIX}/lib/libsrtp2.a
+            ${WHEP_DEPS_PREFIX}/lib/libusrsctp.a
+            ${WHEP_DEPS_PREFIX}/lib/libssl.a
+            ${WHEP_DEPS_PREFIX}/lib/libcrypto.a)
 
 build_addon(pvr.hts HTS DEPLIBS)
+
+target_link_libraries(pvr.hts -Wl,--exclude-libs,ALL -Wl,--gc-sections)
 
 include(CPack)
