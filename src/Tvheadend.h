@@ -112,6 +112,9 @@ public:
 
   PVR_ERROR GetRecordingsAmount(bool deleted, int& amount) override;
   PVR_ERROR GetRecordings(bool deleted, kodi::addon::PVRRecordingsResultSet& results) override;
+  PVR_ERROR GetRecordingStreamProperties(
+      const kodi::addon::PVRRecording& recording,
+      std::vector<kodi::addon::PVRStreamProperty>& properties) override;
   PVR_ERROR GetRecordingEdl(const kodi::addon::PVRRecording& rec,
                             std::vector<kodi::addon::PVREDLEntry>& edl) override;
   PVR_ERROR DeleteRecording(const kodi::addon::PVRRecording& rec) override;
@@ -311,6 +314,10 @@ public:
     return m_whep;
   }
   std::atomic<bool> m_whepActive{false}; // the live stream currently runs over WHEP
+  PVR_ERROR WhepRecordingProperties(const std::string& id,
+                                    const std::string& title,
+                                    int64_t startOffsetMs,
+                                    std::vector<kodi::addon::PVRStreamProperty>& properties);
   bool m_streamchange;
   std::deque<DEMUX_PACKET*> m_aitReplay; // delivered ahead of the buffered packets
   void DropAITReplay();
