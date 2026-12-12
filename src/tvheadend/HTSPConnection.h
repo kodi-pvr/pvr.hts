@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdarg>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -64,7 +65,11 @@ public:
 
   int GetProtocol() const;
 
+  /// URL of the server's HTTP side with the user:pass@ credentials (images; no ticket exists for them)
   std::string GetWebURL(const char* fmt, ...) const;
+  /// the same without credentials: for paths which carry a ticket (?ticket=, HTSP getTicket)
+  std::string GetTicketWebURL(const char* fmt, ...) const;
+  std::string GetWebRoot() const { return m_webRoot; }
 
   std::string GetServerName() const;
   std::string GetServerVersion() const;
@@ -124,6 +129,8 @@ private:
   std::string m_serverVersion;
   int m_htspVersion;
   std::string m_webRoot;
+  std::string BuildWebURL(bool credentials, const char* fmt, va_list va) const;
+  mutable std::atomic<bool> m_webTlsWarned{false};
   void* m_challenge;
   int m_challengeLen;
 
