@@ -50,6 +50,7 @@ namespace tvheadend
 {
 class HTSPConnection;
 class HTSPDemuxer;
+class WHEPDemuxer;
 class HTSPVFS;
 class InstanceSettings;
 } // namespace tvheadend
@@ -148,6 +149,7 @@ private:
   uint32_t GetNextUnnumberedChannelNumber();
   std::string GetImageURL(const char* str);
   std::string GetStreamTicket(uint32_t channelId);
+  std::string GetWhepTicket();
   std::string GetDvrTicket(uint32_t dvrId);
   /// a finished or running recording of the programme: its id, and the position of the programme
   /// start in it (ms)
@@ -237,6 +239,8 @@ public:
   bool HasCapability(const std::string& capability) const;
   PVR_ERROR OnSystemSleep() override;
   PVR_ERROR OnSystemWake() override;
+  PVR_ERROR CallChannelMenuHook(const kodi::addon::PVRMenuhook& menuhook,
+                                const kodi::addon::PVRChannel& item) override;
 
   /*
    * Demuxer
@@ -252,9 +256,9 @@ public:
   PVR_ERROR GetStreamProperties(std::vector<kodi::addon::PVRStreamProperties>& streams) override;
   PVR_ERROR GetSignalStatus(int channelUid, kodi::addon::PVRSignalStatus& sig) override;
   PVR_ERROR GetDescrambleInfo(int channelUid, kodi::addon::PVRDescrambleInfo& info) override;
-  bool CanPauseStream() override { return HasCapability("timeshift"); }
+  bool CanPauseStream() override;
   void PauseStream(bool paused) override;
-  bool CanSeekStream() override { return HasCapability("timeshift"); }
+  bool CanSeekStream() override;
   bool IsTimeshifting();
   bool IsRealTimeStream() override;
 
@@ -298,9 +302,29 @@ public:
 
   std::vector<tvheadend::HTSPDemuxer*> m_dmx;
   tvheadend::HTSPDemuxer* m_dmx_active;
+  // WHEP (WebRTC) live stream transport, optional; created once (m_whepPtrMutex)
+  std::shared_ptr<tvheadend::WHEPDemuxer> m_whep;
+  mutable std::mutex m_whepPtrMutex;
+  std::shared_ptr<tvheadend::WHEPDemuxer> Whep() const
+  {
+    std::lock_guard<std::mutex> lk(m_whepPtrMutex);
+    return m_whep;
+  }
+  std::atomic<bool> m_whepActive{false}; // the live stream currently runs over WHEP
   bool m_streamchange;
   std::deque<DEMUX_PACKET*> m_aitReplay; // delivered ahead of the buffered packets
   void DropAITReplay();
+  bool OpenWHEP(const kodi::addon::PVRChannel& chn);
+  bool WhepChannelRef(uint32_t channelId, std::string& ref, bool& byId);
+  void WhepPrepare(uint32_t fromChannelId, uint32_t toChannelId);
+  /// WHEP could not be used: tell the user once (until WHEP works again) why HTSP is used
+  void NotifyWhepFallback(const std::string& what, const std::string& reason);
+  std::string SignalInfoText();
+  std::atomic<bool> m_whepFallbackNotified{false};
+  // the server answered 404 for /whep/channel/id-<id> (older tvheadend)
+  std::atomic<bool> m_whepNoIdPath{false};
+  uint32_t m_whepLastChannelId = 0;
+  bool m_whepAborted = false; // the last OpenWHEP ended by an abort (OpenLiveStream's thread only)
   std::map<int64_t, std::shared_ptr<tvheadend::HTSPVFS>> m_vfs;
 
   HTSPMessageQueue m_queue;
@@ -323,5 +347,8 @@ public:
   int m_epgMaxDays;
   std::atomic<int> m_epgMaxPastDays;
 
-  bool m_playingLiveStream;
+  /// read by the menu thread, written by the demux / UI threads
+  std::atomic<bool> m_playingLiveStream;
+  /// menu action "re-tune": done by the demux thread (DemuxRead)
+  std::atomic<bool> m_retuneRequested{false};
 };

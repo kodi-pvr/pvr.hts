@@ -139,6 +139,8 @@ set(HTS_SOURCES_TVHEADEND
                 src/tvheadend/Profile.h
                 src/tvheadend/Subscription.cpp
                 src/tvheadend/Subscription.h
+                src/tvheadend/WHEPDemuxer.h
+                src/tvheadend/KodiHttp.h
                 src/tvheadend/TimeRecordings.cpp
                 src/tvheadend/TimeRecordings.h)
 
@@ -204,6 +206,12 @@ set(HTS_RESOURCES
                 pvr.hts/resources/language/resource.language.en_gb/strings.po)
 
 source_group("Resource Files" FILES ${HTS_RESOURCES})
+
+if(ENABLE_WHEP)
+  list(APPEND HTS_SOURCES_TVHEADEND
+              src/tvheadend/WHEPDemuxer.cpp
+              src/tvheadend/KodiHttp.cpp)
+endif()
 
 # Combine the file lists
 list(APPEND HTS_SOURCES

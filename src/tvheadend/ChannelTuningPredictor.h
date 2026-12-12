@@ -11,6 +11,7 @@
 
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace tvheadend
 {
@@ -115,6 +116,13 @@ public:
    *         CHANNEL_ID_NONE if nothing could be predicted
    */
   uint32_t PredictNextChannelId(uint32_t tuningFrom, uint32_t tuningTo) const;
+
+  /**
+   * The channels a viewer is most likely to zap to from the given channel: the one in the
+   * zapping direction (tuningFrom -> tuningTo) first, then the other neighbour.
+   * @return up to two channel IDs (empty if nothing can be predicted)
+   */
+  std::vector<uint32_t> PredictAdjacentChannelIds(uint32_t tuningFrom, uint32_t tuningTo) const;
 
 private:
   /**
