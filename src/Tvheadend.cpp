@@ -1996,6 +1996,34 @@ PVR_ERROR CTvheadend::OnSystemSleep()
   return PVR_ERROR_NO_ERROR;
 }
 
+// Power saving (screen saver / display off): nothing that is playing is touched and the HTSP connection stays
+// (EPG, timers and recordings go on). Idle resources go: the kept WHEP session and the lingering subscriptions of
+// predictive tuning. A new zap sets everything up again, the WHEP session is rebuilt by the next tune.
+PVR_ERROR CTvheadend::OnPowerSavingActivated()
+{
+  m_powerSaving = true;
+  if (!m_whepActive)
+    if (auto whep = Whep())
+      whep->ExpireIdle(0);
+  if (!m_playingLiveStream)
+    for (auto* dmx : m_dmx)
+      dmx->Close();
+  else
+    for (auto* dmx : m_dmx)
+      if (dmx != m_dmx_active)
+        dmx->Close();
+  Logger::Log(LogLevel::LEVEL_DEBUG, "power saving activated: idle subscriptions closed");
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::OnPowerSavingDeactivated()
+{
+  m_powerSaving = false;
+  // the HTSP connection reconnects by itself; predictive tuning / the WHEP session come back with the next zap
+  Logger::Log(LogLevel::LEVEL_DEBUG, "power saving deactivated");
+  return PVR_ERROR_NO_ERROR;
+}
+
 PVR_ERROR CTvheadend::OnSystemWake()
 {
   m_conn->OnWake();
@@ -2228,6 +2256,13 @@ void CTvheadend::ConnectionStateChange(const std::string& connectionString,
 
 void CTvheadend::CloseExpiredSubscriptions()
 {
+  // the WHEP session is kept for quick zapping, but not forever
+  if (!m_whepActive)
+    if (auto whep = Whep())
+      whep->ExpireIdle(m_powerSaving ? 0
+                       : m_settings->GetPretunerEnabled() ? std::max(5, m_settings->GetPreTunerCloseDelay())
+                                                          : 30);
+
   // predictive tuning active?
   if (m_dmx.size() > 1)
   {
