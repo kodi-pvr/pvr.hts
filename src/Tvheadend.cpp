@@ -930,6 +930,92 @@ PVR_ERROR CTvheadend::SetRecordingLastPlayedPosition(const kodi::addon::PVRRecor
   return SendDvrUpdate(m);
 }
 
+// Recordings over WHEP: played by the inputstream.whep addon (a pure playback engine without settings of its
+// own). Everything it needs comes from here, per playback: the WHEP URL of the recording, a ticket (HTSP
+// getTicket whep=1) and the WHEP related settings. Without the addon (or with the HTSP transport) Kodi plays
+// the recording through the addon's own VFS (HTSP byte stream) as before.
+PVR_ERROR CTvheadend::GetRecordingStreamProperties(
+    const kodi::addon::PVRRecording& recording,
+    std::vector<kodi::addon::PVRStreamProperty>& properties)
+{
+  if (!m_settings->UseWHEP())
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  return WhepRecordingProperties(recording.GetRecordingId(), recording.GetTitle(), 0, properties);
+}
+
+PVR_ERROR CTvheadend::WhepRecordingProperties(const std::string& recId, const std::string& title,
+                                              int64_t startOffsetMs,
+                                              std::vector<kodi::addon::PVRStreamProperty>& properties)
+{
+  struct R
+  {
+    const std::string& t;
+    const std::string& i;
+    std::string GetTitle() const { return t; }
+    std::string GetRecordingId() const { return i; }
+  } recording{title, recId};
+  std::string version;
+  bool enabled = false;
+  if (!kodi::IsAddonAvailable("inputstream.whep", version, enabled) || !enabled)
+  {
+    Logger::Log(LogLevel::LEVEL_INFO, "whep: inputstream.whep is not installed or disabled, recording %s uses HTSP",
+                recording.GetRecordingId().c_str());
+    NotifyWhepFallback(recording.GetTitle(), "the add-on inputstream.whep is not installed or disabled");
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  }
+
+  // the recording is addressed by its HTSP dvr entry id
+  const std::string id = recording.GetRecordingId();
+  if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos)
+  {
+    NotifyWhepFallback(recording.GetTitle(), "the recording has no usable id");
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  }
+
+  const std::string scheme = m_settings->GetUseHTTPS() ? "https://" : "http://";
+  std::string url = scheme + m_settings->GetHostname() + ":" + std::to_string(m_settings->GetPortHTTP());
+  if (m_settings->GetHostname().find(':') != std::string::npos)
+    url = scheme + "[" + m_settings->GetHostname() + "]:" + std::to_string(m_settings->GetPortHTTP());
+  url += m_conn->GetWebRoot() + "/whep/recording/" + id;
+
+  properties.emplace_back(PVR_STREAM_PROPERTY_INPUTSTREAM, "inputstream.whep");
+  properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL, url);
+  const std::string ticket = GetWhepTicket();
+  if (!ticket.empty())
+    properties.emplace_back("inputstream.whep.ticket", ticket);
+  // Only the ticket authenticates (short-lived, bound to the WHEP paths). The password is never handed over: listitem
+  // properties are visible to skins and JSON-RPC. The user name (no secret) tells kept sessions of different users apart.
+  if (!m_settings->GetUsername().empty())
+    properties.emplace_back("inputstream.whep.user", m_settings->GetUsername());
+  if (ticket.empty())
+  {
+    properties.clear();
+    NotifyWhepFallback(recording.GetTitle(), "no WHEP ticket from the server");
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  }
+  if (m_settings->GetUseTLS())
+  {
+    if (!m_settings->GetTlsVerify())
+      properties.emplace_back("inputstream.whep.tls_verify", "false");
+    else if (!m_settings->GetTlsTrustedPem().empty())
+      properties.emplace_back("inputstream.whep.ca_file", m_settings->GetTlsTrustedPem());
+  }
+  properties.emplace_back("inputstream.whep.profile",
+                          m_settings->GetStreamingProfile().empty() ? "auto" : m_settings->GetStreamingProfile());
+  properties.emplace_back("inputstream.whep.encrypt", m_settings->WhepEncrypt() ? "true" : "false");
+  properties.emplace_back("inputstream.whep.bandwidth_adaptation", m_settings->WhepBandwidthAdaptation() ? "true" : "false");
+  properties.emplace_back("inputstream.whep.audio_tracks", m_settings->WhepAudioTracks() ? "all" : "best");
+  std::string lang = m_settings->WhepAudioLang();
+  if (lang.empty())
+    lang = kodi::GetLanguage(LANG_FMT_ISO_639_2, false);
+  properties.emplace_back("inputstream.whep.audio_lang", lang);
+  if (startOffsetMs > 0)
+    properties.emplace_back("inputstream.whep.start_ms", std::to_string(startOffsetMs));
+  Logger::Log(LogLevel::LEVEL_DEBUG, "whep: recording %s plays over inputstream.whep %s (ticket %s)", id.c_str(),
+              version.c_str(), ticket.empty() ? "none" : "yes");
+  return PVR_ERROR_NO_ERROR;
+}
+
 PVR_ERROR CTvheadend::GetRecordingLastPlayedPosition(const kodi::addon::PVRRecording& rec,
                                                      int& playPosition)
 {
