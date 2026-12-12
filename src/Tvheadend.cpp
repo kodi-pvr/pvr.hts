@@ -45,6 +45,7 @@ CTvheadend::CTvheadend(const kodi::addon::IInstanceInfo& instance)
     m_epgMaxDays(EpgMaxFutureDays()),
     m_playingLiveStream(false)
 {
+  m_epgMaxPastDays = EpgMaxPastDays();
   m_dmx.reserve(m_settings->GetTotalTuners());
   for (int i = 0; i < 1 || i < m_settings->GetTotalTuners(); i++)
   {
@@ -1569,6 +1570,13 @@ void CTvheadend::CreateEvent(const Event& event, kodi::addon::PVREPGTag& epg)
 
 void CTvheadend::TransferEvent(const Event& event, EPG_EVENT_STATE state)
 {
+  // Kodi's EPG time frame: events that ended before "now - past days" are of no interest (the server sends them
+  // regardless: it knows nothing about the client's frame)
+  const int pastDays = m_epgMaxPastDays;
+  if (state != EPG_EVENT_DELETED && pastDays > EPG_TIMEFRAME_UNLIMITED &&
+      event.GetStop() < std::time(nullptr) - pastDays * int64_t(24 * 60 * 60))
+    return;
+
   /* Build */
   kodi::addon::PVREPGTag tag;
   CreateEvent(event, tag);
@@ -1628,6 +1636,8 @@ PVR_ERROR CTvheadend::GetEPGForChannel(int channelUid,
     {
       if (ParseEvent(&f->hmf_msg, true, event))
       {
+        if (event.GetStop() < start)
+          continue; // before the time frame Kodi asked for
         /* Callback. */
         TransferEvent(results, event);
         ++n;
@@ -1637,6 +1647,100 @@ PVR_ERROR CTvheadend::GetEPGForChannel(int channelUid,
   htsmsg_destroy(msg);
   Logger::Log(LogLevel::LEVEL_DEBUG, "get epg channel %d events %d", channelUid, n);
 
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::SetEPGMaxPastDays(int iPastDays)
+{
+  // the server has no "past" limit for the EPG; it is applied to the events handed to Kodi (TransferEvent)
+  if (m_epgMaxPastDays != iPastDays)
+  {
+    Logger::Log(LogLevel::LEVEL_DEBUG, "epg max past days: old = %d, new = %d", m_epgMaxPastDays.load(),
+                iPastDays);
+    m_epgMaxPastDays = iPastDays;
+  }
+  return PVR_ERROR_NO_ERROR;
+}
+
+// A finished or running recording of the programme: the dvr entry of the event, else one of the same channel which
+// covers the programme (a manual timer / series rule). offsetMs: where the programme starts in the recording file.
+bool CTvheadend::FindRecordingForEpg(const kodi::addon::PVREPGTag& tag, uint32_t& id, std::string& title,
+                                     int64_t& offsetMs)
+{
+  const int64_t start = tag.GetStartTime(), end = tag.GetEndTime();
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  const Recording* best = nullptr;
+  for (const auto& entry : m_recordings)
+  {
+    const Recording& rec = entry.second;
+    if (!rec.IsRecording() || rec.GetState() == PVR_TIMER_STATE_CONFLICT_NOK)
+      continue; // (IsRecording: completed, aborted, running)
+    // /dvrfile only serves a recording which is complete or in progress
+    if (rec.GetState() != PVR_TIMER_STATE_COMPLETED && rec.GetState() != PVR_TIMER_STATE_RECORDING)
+      continue;
+    const bool sameEvent = rec.GetEventId() != 0 && rec.GetEventId() == tag.GetUniqueBroadcastId();
+    const bool covers = rec.GetChannel() == tag.GetUniqueChannelId() &&
+                        rec.GetStart() - rec.GetStartExtra() * 60 <= start + 120 &&
+                        (rec.GetState() == PVR_TIMER_STATE_RECORDING || rec.GetStop() + rec.GetStopExtra() * 60 >= end - 120);
+    if (sameEvent || covers)
+    {
+      best = &rec;
+      if (sameEvent)
+        break;
+    }
+  }
+  if (!best)
+    return false;
+  id = best->GetId();
+  title = best->GetTitle();
+  const int64_t fileStart = best->GetStart() - best->GetStartExtra() * 60;
+  offsetMs = std::max<int64_t>(0, (start - fileStart) * 1000);
+  return true;
+}
+
+// EPG catch-up (PVR_ERROR IsEPGTagPlayable / GetEPGTagStreamProperties, Kodi plays the tag with the properties):
+// a recording of the programme exists (finished or running): played from the recording file
+PVR_ERROR CTvheadend::IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& isPlayable)
+{
+  isPlayable = false;
+  if (tag.GetStartTime() > std::time(nullptr))
+    return PVR_ERROR_NO_ERROR; // not yet on air
+  uint32_t id;
+  std::string title;
+  int64_t off;
+  isPlayable = FindRecordingForEpg(tag, id, title, off);
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::GetEPGTagStreamProperties(const kodi::addon::PVREPGTag& tag,
+                                                std::vector<kodi::addon::PVRStreamProperty>& properties)
+{
+  uint32_t id;
+  std::string title;
+  int64_t off = 0;
+  if (FindRecordingForEpg(tag, id, title, off))
+  {
+    // the recording file over tvheadend's HTTP server (a growing file while it records); the programme starts after
+    // the pre-padding, Kodi has no property to start playback at an offset for it.
+    // A short-lived ticket for this recording (getTicket dvrId), no credentials in the URL
+    const std::string ticket = GetDvrTicket(id);
+    if (ticket.empty())
+    {
+      Logger::Log(LogLevel::LEVEL_WARNING, "epg catch-up: no ticket for recording %u, not offered", id);
+      return PVR_ERROR_NOT_IMPLEMENTED;
+    }
+    properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL,
+                            m_conn->GetTicketWebURL("/dvrfile/%u?ticket=%s", id, kodi::network::URLEncode(ticket).c_str()));
+    Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u over HTTP", id);
+    return PVR_ERROR_NO_ERROR;
+  }
+  return PVR_ERROR_NOT_IMPLEMENTED;
+}
+
+PVR_ERROR CTvheadend::IsEPGTagRecordable(const kodi::addon::PVREPGTag& tag, bool& isRecordable)
+{
+  // an event that has ended cannot be recorded (the server would reject the timer)
+  isRecordable = tag.GetEndTime() > std::time(nullptr);
   return PVR_ERROR_NO_ERROR;
 }
 
@@ -3305,6 +3409,23 @@ void CTvheadend::PredictiveTune(uint32_t fromChannelId, uint32_t toChannelId)
 
   if (predictedChannelId != predictivetune::CHANNEL_ID_NONE)
     TuneOnOldest(predictedChannelId);
+}
+
+std::string CTvheadend::GetDvrTicket(uint32_t dvrId)
+{
+  htsmsg_t* m = htsmsg_create_map();
+  htsmsg_add_u32(m, "dvrId", dvrId);
+  {
+    std::unique_lock<std::recursive_mutex> lock(m_conn->Mutex());
+    m = m_conn->SendAndWait(lock, "getTicket", m);
+  }
+  if (!m)
+    return {};
+  std::string ticket;
+  if (const char* str = htsmsg_get_str(m, "ticket"))
+    ticket = str;
+  htsmsg_destroy(m);
+  return ticket;
 }
 
 bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
