@@ -14,6 +14,51 @@ set(HTS_SOURCES src/addon.h
                 src/Tvheadend.cpp
                 src/Tvheadend.h)
 
+# Optional HTSP encryption (STARTTLS), needs the static OpenSSL built from depends/common. It can be switched off
+# (-DENABLE_TLS=OFF): the add-on then speaks plain HTSP only.
+option(ENABLE_TLS "HTSP encryption (STARTTLS), needs OpenSSL" ON)
+
+# Static OpenSSL, include/ and lib/ below one prefix:
+#  - Kodi's addon build system (cmake/addons) builds it from depends/common into ADDON_DEPENDS_PATH, which is part of
+#    CMAKE_PREFIX_PATH (default)
+#  - a prebuilt prefix can be given explicitly through HTS_DEPS_PREFIX (cache or environment variable)
+if(ENABLE_TLS)
+  set(_hts_marker_lib ssl)
+  set(_hts_libs ssl crypto)
+  if(DEFINED ENV{HTS_DEPS_PREFIX})
+    set(HTS_DEPS_PREFIX "$ENV{HTS_DEPS_PREFIX}")
+  elseif(NOT HTS_DEPS_PREFIX)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES .a .lib)
+    find_library(HTS_DEPS_MARKER_LIB NAMES ${_hts_marker_lib} lib${_hts_marker_lib} PATH_SUFFIXES lib NO_CACHE)
+    if(HTS_DEPS_MARKER_LIB)
+      get_filename_component(_hts_libdir "${HTS_DEPS_MARKER_LIB}" DIRECTORY)
+      get_filename_component(HTS_DEPS_PREFIX "${_hts_libdir}/.." ABSOLUTE)
+    endif()
+  endif()
+  # static libraries: lib<name>.a (GCC / Clang) or <name>.lib (MSVC, OpenSSL: libssl.lib / libcrypto.lib)
+  set(CMAKE_FIND_LIBRARY_SUFFIXES .a .lib)
+  set(HTS_DEPS_LIBS)
+  foreach(_lib ${_hts_libs})
+    find_library(HTS_LIB_${_lib} NAMES ${_lib} lib${_lib} PATHS "${HTS_DEPS_PREFIX}/lib" NO_DEFAULT_PATH)
+    if(NOT HTS_LIB_${_lib})
+      message(FATAL_ERROR "dependency ${_lib} not found in ${HTS_DEPS_PREFIX}/lib (depends/common via Kodi's addon build, or HTS_DEPS_PREFIX)")
+    endif()
+    list(APPEND HTS_DEPS_LIBS "${HTS_LIB_${_lib}}")
+  endforeach()
+  if(WIN32)
+    list(APPEND HTS_DEPS_LIBS ws2_32 iphlpapi bcrypt crypt32 user32 advapi32 gdi32)
+  endif()
+  include_directories(${HTS_DEPS_PREFIX}/include)
+  add_compile_definitions(HTS_ENABLE_TLS)
+endif()
+# keep every symbol of the static dependencies private to the addon (GCC / Clang only)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
+endif()
+if(WIN32)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+
 set(HTS_SOURCES_AAC
                 src/aac/BitStream.cpp
                 src/aac/BitStream.h
@@ -151,7 +196,14 @@ add_subdirectory(lib/libhts
                  lib/kissnet)
 
 set(DEPLIBS hts)
+if(ENABLE_TLS)
+  list(APPEND DEPLIBS ${HTS_DEPS_LIBS})
+endif()
 
 build_addon(pvr.hts HTS DEPLIBS)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
+  target_link_libraries(pvr.hts -Wl,--exclude-libs,ALL -Wl,--gc-sections)
+endif()
 
 include(CPack)
