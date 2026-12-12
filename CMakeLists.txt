@@ -14,17 +14,28 @@ set(HTS_SOURCES src/addon.h
                 src/Tvheadend.cpp
                 src/Tvheadend.h)
 
-# Optional HTSP encryption (STARTTLS), needs the static OpenSSL built from depends/common. It can be switched off
-# (-DENABLE_TLS=OFF): the add-on then speaks plain HTSP only.
+# Optional features, both need the static OpenSSL (and for WHEP libdatachannel) built from depends/common:
+#  - ENABLE_TLS:  HTSP encryption (STARTTLS)
+#  - ENABLE_WHEP: WHEP (WebRTC) transport for live TV and recordings, needs ENABLE_TLS
+# Both can be switched off (-DENABLE_TLS=OFF -DENABLE_WHEP=OFF): the add-on then speaks plain HTSP only.
 option(ENABLE_TLS "HTSP encryption (STARTTLS), needs OpenSSL" ON)
+option(ENABLE_WHEP "WHEP (WebRTC) transport, needs libdatachannel and OpenSSL" ON)
+if(ENABLE_WHEP AND NOT ENABLE_TLS)
+  message(FATAL_ERROR "ENABLE_WHEP needs ENABLE_TLS")
+endif()
 
-# Static OpenSSL, include/ and lib/ below one prefix:
-#  - Kodi's addon build system (cmake/addons) builds it from depends/common into ADDON_DEPENDS_PATH, which is part of
+# Static OpenSSL, libdatachannel with libjuice/libsrtp/usrsctp, include/ and lib/ below one prefix:
+#  - Kodi's addon build system (cmake/addons) builds them from depends/common into ADDON_DEPENDS_PATH, which is part of
 #    CMAKE_PREFIX_PATH (default)
 #  - a prebuilt prefix can be given explicitly through HTS_DEPS_PREFIX (cache or environment variable)
 if(ENABLE_TLS)
-  set(_hts_marker_lib ssl)
-  set(_hts_libs ssl crypto)
+  if(ENABLE_WHEP)
+    set(_hts_marker_lib datachannel)
+    set(_hts_libs datachannel juice srtp2 usrsctp ssl crypto)
+  else()
+    set(_hts_marker_lib ssl)
+    set(_hts_libs ssl crypto)
+  endif()
   if(DEFINED ENV{HTS_DEPS_PREFIX})
     set(HTS_DEPS_PREFIX "$ENV{HTS_DEPS_PREFIX}")
   elseif(NOT HTS_DEPS_PREFIX)
@@ -51,12 +62,24 @@ if(ENABLE_TLS)
   include_directories(${HTS_DEPS_PREFIX}/include)
   add_compile_definitions(HTS_ENABLE_TLS)
 endif()
+if(ENABLE_WHEP)
+  add_compile_definitions(HTS_ENABLE_WHEP)
+  # the shared WHEP client (RFC 9725 transport) of inputstream.whep: built by Kodi's addon build system from
+  # depends/common/whep-client (static library + whep-clientConfig.cmake in the same prefix). For development it can
+  # be used straight from a checkout: -DWHEP_CLIENT_SOURCE_DIR=<inputstream.whep>/lib/whep-client
+  if(WHEP_CLIENT_SOURCE_DIR)
+    set(WHEP_DEPS_PREFIX "${HTS_DEPS_PREFIX}") # the static deps of the checkout's CMakeLists.txt
+    add_subdirectory(${WHEP_CLIENT_SOURCE_DIR} whep-client)
+  else()
+    find_package(whep-client CONFIG REQUIRED)
+  endif()
+endif()
 # keep every symbol of the static dependencies private to the addon (GCC / Clang only)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections)
 endif()
 if(WIN32)
-  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS RTC_STATIC)
 endif()
 
 set(HTS_SOURCES_AAC
@@ -196,6 +219,9 @@ add_subdirectory(lib/libhts
                  lib/kissnet)
 
 set(DEPLIBS hts)
+if(ENABLE_WHEP)
+  list(APPEND DEPLIBS whep-client)
+endif()
 if(ENABLE_TLS)
   list(APPEND DEPLIBS ${HTS_DEPS_LIBS})
 endif()
