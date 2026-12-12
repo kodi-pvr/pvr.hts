@@ -1777,8 +1777,8 @@ bool CTvheadend::FindRecordingForEpg(const kodi::addon::PVREPGTag& tag, uint32_t
     const Recording& rec = entry.second;
     if (!rec.IsRecording() || rec.GetState() == PVR_TIMER_STATE_CONFLICT_NOK)
       continue; // (IsRecording: completed, aborted, running)
-    // /dvrfile only serves a recording which is complete or in progress
-    if (rec.GetState() != PVR_TIMER_STATE_COMPLETED && rec.GetState() != PVR_TIMER_STATE_RECORDING)
+    // the HTSP transport (/dvrfile) only serves a recording which is complete or in progress
+    if (!m_settings->UseWHEP() && rec.GetState() != PVR_TIMER_STATE_COMPLETED && rec.GetState() != PVR_TIMER_STATE_RECORDING)
       continue;
     const bool sameEvent = rec.GetEventId() != 0 && rec.GetEventId() == tag.GetUniqueBroadcastId();
     const bool covers = rec.GetChannel() == tag.GetUniqueChannelId() &&
@@ -1800,8 +1800,22 @@ bool CTvheadend::FindRecordingForEpg(const kodi::addon::PVREPGTag& tag, uint32_t
   return true;
 }
 
+bool CTvheadend::EpgInTimeshift(const kodi::addon::PVREPGTag& tag)
+{
+  if (!m_whepActive || m_whepLastChannelId != tag.GetUniqueChannelId())
+    return false;
+  const std::shared_ptr<WHEPDemuxer> whep = Whep();
+  if (!whep)
+    return false;
+  const int64_t behindMs = whep->TimeshiftBehindLiveMs();
+  const int64_t start = tag.GetStartTime(), now = std::time(nullptr);
+  // the programme start must still be in the buffer (a few seconds of margin)
+  return behindMs > 5000 && start <= now && (now - start) * 1000 <= behindMs - 3000;
+}
+
 // EPG catch-up (PVR_ERROR IsEPGTagPlayable / GetEPGTagStreamProperties, Kodi plays the tag with the properties):
-// a recording of the programme exists (finished or running): played from the recording file
+// a) a recording of the programme exists (finished or running): played from the recording, at the programme start
+// b) the programme lies in the timeshift buffer of the channel which plays: the live stream, moved to its start
 PVR_ERROR CTvheadend::IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& isPlayable)
 {
   isPlayable = false;
@@ -1810,7 +1824,7 @@ PVR_ERROR CTvheadend::IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& 
   uint32_t id;
   std::string title;
   int64_t off;
-  isPlayable = FindRecordingForEpg(tag, id, title, off);
+  isPlayable = FindRecordingForEpg(tag, id, title, off) || EpgInTimeshift(tag);
   return PVR_ERROR_NO_ERROR;
 }
 
@@ -1822,9 +1836,16 @@ PVR_ERROR CTvheadend::GetEPGTagStreamProperties(const kodi::addon::PVREPGTag& ta
   int64_t off = 0;
   if (FindRecordingForEpg(tag, id, title, off))
   {
-    // the recording file over tvheadend's HTTP server (a growing file while it records); the programme starts after
-    // the pre-padding, Kodi has no property to start playback at an offset for it.
-    // A short-lived ticket for this recording (getTicket dvrId), no credentials in the URL
+    if (m_settings->UseWHEP() &&
+        WhepRecordingProperties(std::to_string(id), title, off, properties) == PVR_ERROR_NO_ERROR)
+    {
+      Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u at %lld ms over WHEP", id, static_cast<long long>(off));
+      return PVR_ERROR_NO_ERROR;
+    }
+    // HTSP: the recording file over tvheadend's HTTP server (a growing file while it records); the programme
+    // starts after the pre-padding, Kodi has no property to start playback at an offset for it
+    properties.clear();
+    // a short-lived ticket for this recording (getTicket dvrId), no credentials in the URL
     const std::string ticket = GetDvrTicket(id);
     if (ticket.empty())
     {
@@ -1834,6 +1855,16 @@ PVR_ERROR CTvheadend::GetEPGTagStreamProperties(const kodi::addon::PVREPGTag& ta
     properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL,
                             m_conn->GetTicketWebURL("/dvrfile/%u?ticket=%s", id, kodi::network::URLEncode(ticket).c_str()));
     Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u over HTTP", id);
+    return PVR_ERROR_NO_ERROR;
+  }
+  if (EpgInTimeshift(tag))
+  {
+    // play the channel as live (PVR_STREAM_PROPERTY_EPGPLAYBACKASLIVE: Kodi opens the channel stream), and move the
+    // stream to the programme start once it is open
+    m_epgSeekUtc = tag.GetStartTime();
+    m_epgSeekSetAt = std::time(nullptr);
+    properties.emplace_back(PVR_STREAM_PROPERTY_EPGPLAYBACKASLIVE, "true");
+    Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: programme at %lld inside the timeshift buffer", static_cast<long long>(tag.GetStartTime()));
     return PVR_ERROR_NO_ERROR;
   }
   return PVR_ERROR_NOT_IMPLEMENTED;
@@ -1966,24 +1997,33 @@ PVR_ERROR CTvheadend::OnSystemSleep()
 }
 
 // Power saving (screen saver / display off): nothing that is playing is touched and the HTSP connection stays
-// (EPG, timers and recordings go on). Idle resources go: the lingering subscriptions of predictive tuning. A new zap
-// sets everything up again.
+// (EPG, timers and recordings go on). Idle resources go: the kept WHEP session and the lingering subscriptions of
+// predictive tuning. A new zap sets everything up again, the WHEP session is rebuilt by the next tune.
 PVR_ERROR CTvheadend::OnPowerSavingActivated()
 {
-  if (!m_playingLiveStream)
-    for (auto* dmx : m_dmx)
-      dmx->Close();
-  else
-    for (auto* dmx : m_dmx)
-      if (dmx != m_dmx_active)
+  m_powerSaving = true;
+  if (!m_whepActive)
+    if (auto whep = Whep())
+      whep->ExpireIdle(0);
+  {
+    // OpenLiveStream picks / swaps m_dmx_active under m_mutex: the playing demuxer is never closed here
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    if (!m_playingLiveStream)
+      for (auto* dmx : m_dmx)
         dmx->Close();
+    else
+      for (auto* dmx : m_dmx)
+        if (dmx != m_dmx_active)
+          dmx->Close();
+  }
   Logger::Log(LogLevel::LEVEL_DEBUG, "power saving activated: idle subscriptions closed");
   return PVR_ERROR_NO_ERROR;
 }
 
 PVR_ERROR CTvheadend::OnPowerSavingDeactivated()
 {
-  // the HTSP connection reconnects by itself; predictive tuning comes back with the next zap
+  m_powerSaving = false;
+  // the HTSP connection reconnects by itself; predictive tuning / the WHEP session come back with the next zap
   Logger::Log(LogLevel::LEVEL_DEBUG, "power saving deactivated");
   return PVR_ERROR_NO_ERROR;
 }
@@ -2225,7 +2265,9 @@ void CTvheadend::CloseExpiredSubscriptions()
   // the WHEP session is kept for quick zapping, but not forever
   if (!m_whepActive)
     if (auto whep = Whep())
-      whep->ExpireIdle(m_settings->GetPretunerEnabled() ? std::max(5, m_settings->GetPreTunerCloseDelay()) : 30);
+      whep->ExpireIdle(m_powerSaving ? 0
+                       : m_settings->GetPretunerEnabled() ? std::max(5, m_settings->GetPreTunerCloseDelay())
+                                                          : 30);
 
   // predictive tuning active?
   if (m_dmx.size() > 1)
@@ -3588,6 +3630,11 @@ bool CTvheadend::WhepChannelRef(uint32_t channelId, std::string& ref, bool& byId
  * switch as for HTSP): at most total_tuners - 1 neighbours, from the same predictor as for HTSP. */
 void CTvheadend::WhepPrepare(uint32_t fromChannelId, uint32_t toChannelId)
 {
+  if (m_powerSaving)
+  {
+    m_whep->Prepare({});
+    return;
+  }
   const int maxPrepared = m_settings->GetPretunerEnabled() ? m_settings->GetTotalTuners() - 1 : 0;
   if (maxPrepared <= 0)
   {
@@ -3808,6 +3855,10 @@ bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
     m_whepAborted = false;
     if (OpenWHEP(chn))
     {
+      const int64_t seekUtc = m_epgSeekUtc.exchange(0);
+      if (seekUtc > 0 && std::time(nullptr) - m_epgSeekSetAt < 30)
+        if (const std::shared_ptr<WHEPDemuxer> w = Whep())
+          w->SeekToWallTime(seekUtc); // catch-up inside the timeshift buffer
       m_whepActive = true;
       m_streamchange = false;
       m_playingLiveStream = true;
@@ -3817,6 +3868,8 @@ bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
       return false; // an abort is not a failure of the transport: no HTSP subscription on a closing player
   }
 
+  // m_dmx_active is swapped under m_mutex (OnPowerSavingActivated closes all other demuxers)
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
   HTSPDemuxer* oldest = m_dmx[0];
 
   if (m_dmx.size() == 1)

@@ -311,6 +311,12 @@ public:
     return m_whep;
   }
   std::atomic<bool> m_whepActive{false}; // the live stream currently runs over WHEP
+  // EPG catch-up of a programme inside the timeshift buffer: the programme start (UTC) the live stream is moved to once
+  // it is open (set by GetEPGTagStreamProperties, taken by OpenLiveStream), and when it was set
+  std::atomic<int64_t> m_epgSeekUtc{0};
+  std::atomic<int64_t> m_epgSeekSetAt{0};
+  /// the programme is inside the timeshift buffer of the channel which plays now (over WHEP)
+  bool EpgInTimeshift(const kodi::addon::PVREPGTag& tag);
   PVR_ERROR WhepRecordingProperties(const std::string& id, const std::string& title, int64_t startOffsetMs,
                                     std::vector<kodi::addon::PVRStreamProperty>& properties);
   bool m_streamchange;
@@ -324,6 +330,7 @@ public:
   std::string SignalInfoText();
   std::atomic<bool> m_whepFallbackNotified{false};
   std::atomic<bool> m_whepNoIdPath{false}; // the server answered 404 for /whep/channel/id-<id> (older tvheadend)
+  std::atomic<bool> m_powerSaving{false};
   uint32_t m_whepLastChannelId = 0;
   bool m_whepAborted = false; // the last OpenWHEP ended by an abort (OpenLiveStream's thread only)
   std::map<int64_t, std::shared_ptr<tvheadend::HTSPVFS>> m_vfs;
