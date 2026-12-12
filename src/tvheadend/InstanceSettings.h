@@ -53,6 +53,13 @@ public:
   bool GetAutorecUseRegEx() const { return m_bAutorecUseRegEx; }
   std::string GetStreamingProfile() const { return m_strStreamingProfile; }
   bool GetStreamingHTTP() const { return m_bUseHTTPStreaming; }
+  int GetStreamingTransport() const { return m_iStreamingTransport; } // 0 = HTSP, 1 = WHEP
+  bool GetPretunerEnabled() const { return m_bPretunerEnabled; }
+  bool WhepEncrypt() const { return m_bWhepEncrypt; }
+  bool WhepBandwidthAdaptation() const { return m_bWhepBandwidthAdaptation; }
+  bool WhepAudioTracks() const { return m_bWhepAudioTracks; }
+  std::string WhepAudioLang() const { return m_strWhepAudioLang; }
+  bool UseWHEP() const { return m_iStreamingTransport == 1; }
   int GetDvrPriority() const { return m_iDvrPriority; }
   int GetDvrDupdetect() const { return m_iDvrDupdetect; }
   int GetDvrLifetime(bool asEnum = false) const;
@@ -89,6 +96,7 @@ private:
   void SetAutorecUseRegEx(bool value) { m_bAutorecUseRegEx = value; }
   void SetStreamingProfile(const std::string& value) { m_strStreamingProfile = value; }
   void SetStreamingHTTP(bool value) { m_bUseHTTPStreaming = value; }
+  void SetStreamingTransport(int value) { m_iStreamingTransport = value; }
   void SetDvrPriority(int value) { m_iDvrPriority = value; }
   void SetDvrLifetime(int value) { m_iDvrLifetime = value; }
   void SetDvrDupdetect(int value) { m_iDvrDupdetect = value; }
@@ -134,6 +142,11 @@ private:
   bool m_bAutorecUseRegEx;
   std::string m_strStreamingProfile;
   bool m_bUseHTTPStreaming;
+  int m_iStreamingTransport = 0;
+  bool m_bWhepEncrypt = true;
+  bool m_bWhepBandwidthAdaptation = true; ///< false: no transport-cc / REMB feedback (server never adapts the bitrate)
+  bool m_bWhepAudioTracks = true; ///< true: all audio tracks (m-lines), false: the best one only
+  std::string m_strWhepAudioLang;
   int m_iDvrPriority;
   int m_iDvrLifetime;
   int m_iDvrDupdetect;
