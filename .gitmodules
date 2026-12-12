@@ -1,0 +1,3 @@
+[submodule "lib/whep-client-src"]
+	path = lib/whep-client-src
+	url = https://github.com/ddimension/inputstream.whep.git

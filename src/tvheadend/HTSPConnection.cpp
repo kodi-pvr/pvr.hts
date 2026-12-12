@@ -18,6 +18,7 @@ extern "C"
 #include "utilities/Logger.h"
 #include "utilities/TCPSocket.h"
 
+#include "kodi/Filesystem.h"
 #include "kodi/Network.h"
 #include "kodi/addon-instance/PVR.h"
 #include "kodi/tools/StringUtils.h"
@@ -170,14 +171,18 @@ bool IsIPv6NumericHost(const std::string& str)
 
 } // unnamed namespace
 
-std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+std::string HTSPConnection::BuildWebURL(bool credentials, const char* fmt, va_list va) const
 {
   // Generate the authentication string (user:pass@)
-  std::string auth = m_settings->GetUsername();
-  if (!(auth.empty() || m_settings->GetPassword().empty()))
-    auth += ":" + m_settings->GetPassword();
-  if (!auth.empty())
-    auth += "@";
+  std::string auth;
+  if (credentials)
+  {
+    auth = m_settings->GetUsername();
+    if (!(auth.empty() || m_settings->GetPassword().empty()))
+      auth += ":" + m_settings->GetPassword();
+    if (!auth.empty())
+      auth += "@";
+  }
 
   const char* proto = m_settings->GetUseHTTPS() ? "https" : "http";
   bool isIPv6 = IsIPv6NumericHost(m_settings->GetHostname());
@@ -185,14 +190,43 @@ std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
       "%s://%s%s%s%s:%d", proto, auth.c_str(), isIPv6 ? "[" : "", m_settings->GetHostname().c_str(),
       isIPv6 ? "]" : "", m_settings->GetPortHTTP());
 
-  va_list va;
-
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
-  va_start(va, fmt);
   url += m_webRoot;
   url += kodi::tools::StringUtils::FormatV(fmt, va);
-  va_end(va);
 
+  // Kodi's own HTTP stack fetches these URLs (images, /dvrfile, streams) with its CA bundle. CurlFile has no option for a
+  // CA file (only the global cainfo of advancedsettings / its bundled cacert.pem): when verification is switched off,
+  // or a trusted PEM is configured for a self-signed server, the peer check of THIS URL is switched off
+  // ("|verifypeer=false", per URL, no global effect). The HTSP connection itself is verified against the PEM; for
+  // these HTTPS fetches the PEM cannot be applied (the addon cannot route Kodi's image / file / stream fetches
+  // through its own TLS client). The setting help says so.
+  if (m_settings->GetUseTLS() && (!m_settings->GetTlsVerify() || !m_settings->GetTlsTrustedPem().empty()))
+  {
+    url += "|verifypeer=false";
+    if (m_settings->GetTlsVerify() && !m_webTlsWarned.exchange(true))
+      Logger::Log(LogLevel::LEVEL_WARNING,
+                  "HTTPS fetches of images / recordings / streams by Kodi cannot use the trusted certificate file (Kodi has "
+                  "no CA file option): the server certificate is not verified for them. Use a certificate of a CA known "
+                  "to Kodi (advancedsettings cainfo) to avoid this");
+  }
+  return url;
+}
+
+std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(true, fmt, va);
+  va_end(va);
+  return url;
+}
+
+std::string HTSPConnection::GetTicketWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(false, fmt, va);
+  va_end(va);
   return url;
 }
 
@@ -716,7 +750,12 @@ void HTSPConnection::Process()
         delete m_socket;
 
       m_connListener.Disconnected();
-      m_socket = new TCPSocket(host, port);
+      TlsConfig tls;
+      tls.enabled = m_settings->GetUseTLS();
+      tls.verify = m_settings->GetTlsVerify();
+      tls.trustedPem = m_settings->GetTlsTrustedPem();
+      tls.caBundle = kodi::vfs::TranslateSpecialProtocol("special://xbmc/system/certs/cacert.pem");
+      m_socket = new TCPSocket(host, port, tls);
       m_ready = false;
       if (m_challenge)
       {
@@ -738,7 +777,8 @@ void HTSPConnection::Process()
 
     if (!log)
     {
-      Logger::Log(LogLevel::LEVEL_DEBUG, "connecting to %s:%d", host.c_str(), port);
+      Logger::Log(LogLevel::LEVEL_DEBUG, "connecting to %s:%d%s", host.c_str(), port,
+                  m_settings->GetUseTLS() ? (m_settings->GetTlsVerify() ? " (TLS)" : " (TLS, certificate not verified)") : "");
       log = true;
     }
     else
@@ -763,7 +803,21 @@ void HTSPConnection::Process()
     if (!m_socket->Open(timeout))
     {
       /* Unable to connect */
-      Logger::Log(LogLevel::LEVEL_ERROR, "unable to connect to %s:%d", host.c_str(), port);
+      if (m_socket->IsTlsError())
+      {
+        const std::string reason = m_socket->GetLastError();
+        Logger::Log(LogLevel::LEVEL_ERROR, "TLS connection to %s:%d failed: %s", host.c_str(), port,
+                    reason.c_str());
+        if (reason != m_lastTlsError) // one notification per distinct reason, not one per retry
+        {
+          m_lastTlsError = reason;
+          kodi::QueueFormattedNotification(QUEUE_ERROR,
+                                           kodi::addon::GetLocalizedString(30529).c_str(),
+                                           reason.c_str());
+        }
+      }
+      else
+        Logger::Log(LogLevel::LEVEL_ERROR, "unable to connect to %s:%d", host.c_str(), port);
       SetState(PVR_CONNECTION_STATE_SERVER_UNREACHABLE);
 
       // Retry a few times with a short interval, after that with the default timeout
@@ -776,6 +830,7 @@ void HTSPConnection::Process()
     }
 
     Logger::Log(LogLevel::LEVEL_DEBUG, "connected");
+    m_lastTlsError.clear();
     log = false;
     retryAttempt = 0;
 

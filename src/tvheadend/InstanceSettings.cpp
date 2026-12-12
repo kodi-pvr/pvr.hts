@@ -5,6 +5,7 @@
  *  See LICENSE.md for more information.
  */
 
+#include <kodi/Filesystem.h>
 #include "InstanceSettings.h"
 
 #include "HTSPTypes.h"
@@ -21,6 +22,8 @@ const std::string DEFAULT_HOST = "127.0.0.1";
 const bool DEFAULT_USE_HTTPS = false;
 const int DEFAULT_HTTP_PORT = 9981;
 const int DEFAULT_HTSP_PORT = 9982;
+const int DEFAULT_HTSPS_PORT = 9444; // tvheadend docs/markdown/tls.md
+const int DEFAULT_HTTPS_PORT = 9443;
 const std::string DEFAULT_USERNAME = "";
 const std::string DEFAULT_PASSWORD = "";
 const std::string DEFAULT_WOL_MAC = "";
@@ -81,6 +84,13 @@ void InstanceSettings::ReadSettings()
   SetPortHTSP(ReadIntSetting("htsp_port", DEFAULT_HTSP_PORT));
   SetPortHTTP(ReadIntSetting("http_port", DEFAULT_HTTP_PORT));
   SetUseHTTPS(ReadBoolSetting("https", DEFAULT_USE_HTTPS));
+  m_bUseTLS = ReadBoolSetting("tls", false);
+  m_iPortHTSPS = ReadIntSetting("htsps_port", DEFAULT_HTSPS_PORT);
+  m_iPortHTTPS = ReadIntSetting("https_port", DEFAULT_HTTPS_PORT);
+  m_bTlsVerify = ReadBoolSetting("tls_verify", true);
+  m_strTlsTrustedPem = ReadStringSetting("tls_ca", "");
+  if (m_strTlsTrustedPem.compare(0, 10, "special://") == 0) // the file browser may return Kodi paths
+    m_strTlsTrustedPem = kodi::vfs::TranslateSpecialProtocol(m_strTlsTrustedPem);
   SetUsername(ReadStringSetting("user", DEFAULT_USERNAME));
   SetPassword(ReadStringSetting("pass", DEFAULT_PASSWORD));
   SetWolMac(ReadStringSetting("wol_mac", DEFAULT_WOL_MAC));
@@ -104,6 +114,11 @@ void InstanceSettings::ReadSettings()
   /* Streaming */
   SetStreamingProfile(ReadStringSetting("streaming_profile", DEFAULT_STREAMING_PROFILE));
   SetStreamingHTTP(ReadBoolSetting("streaming_http", DEFAULT_STREAMING_HTTP));
+  SetStreamingTransport(ReadIntSetting("streaming_transport", 0));
+  m_bWhepEncrypt = ReadBoolSetting("whep_encrypt", true);
+  m_bWhepAudioTracks = ReadBoolSetting("whep_audio_tracks", true);
+  m_bWhepBandwidthAdaptation = ReadBoolSetting("whep_bandwidth_adaptation", true);
+  m_strWhepAudioLang = ReadStringSetting("whep_audio_lang", "");
   SetStreamStalledThreshold(
       ReadIntSetting("stream_stalled_threshold", DEFAULT_STREAM_STALLED_THRESHOLD));
 
@@ -133,11 +148,27 @@ ADDON_STATUS InstanceSettings::SetSetting(const std::string& key,
   if (key == "host")
     return SetStringSetting(GetHostname(), value);
   else if (key == "htsp_port")
-    return SetIntSetting(GetPortHTSP(), value);
+    return SetIntSetting(m_iPortHTSP, value);
   else if (key == "http_port")
-    return SetIntSetting(GetPortHTTP(), value);
+    return SetIntSetting(m_iPortHTTP, value);
   else if (key == "https")
-    return SetBoolSetting(GetUseHTTPS(), value);
+    return SetBoolSetting(m_bUseHTTPS, value);
+  else if (key == "tls")
+    return SetBoolSetting(m_bUseTLS, value);
+  else if (key == "htsps_port")
+    return SetIntSetting(m_iPortHTSPS, value);
+  else if (key == "https_port")
+    return SetIntSetting(m_iPortHTTPS, value);
+  else if (key == "tls_verify")
+    return SetBoolSetting(m_bTlsVerify, value);
+  else if (key == "tls_ca")
+  {
+    // compared translated, like ReadSettings keeps it (the file browser returns special:// paths)
+    std::string v = value.GetString();
+    if (v.compare(0, 10, "special://") == 0)
+      v = kodi::vfs::TranslateSpecialProtocol(v);
+    return v == m_strTlsTrustedPem ? ADDON_STATUS_OK : ADDON_STATUS_NEED_RESTART;
+  }
   else if (key == "user")
     return SetStringSetting(GetUsername(), value);
   else if (key == "pass")
@@ -183,6 +214,16 @@ ADDON_STATUS InstanceSettings::SetSetting(const std::string& key,
     return SetStringSetting(GetStreamingProfile(), value);
   else if (key == "streaming_http")
     return SetBoolSetting(GetStreamingHTTP(), value);
+  else if (key == "streaming_transport")
+    return SetIntSetting(GetStreamingTransport(), value);
+  else if (key == "whep_encrypt")
+    return SetBoolSetting(m_bWhepEncrypt, value);
+  else if (key == "whep_bandwidth_adaptation")
+    return SetBoolSetting(m_bWhepBandwidthAdaptation, value);
+  else if (key == "whep_audio_tracks")
+    return SetBoolSetting(m_bWhepAudioTracks, value);
+  else if (key == "whep_audio_lang")
+    return SetStringSetting(m_strWhepAudioLang, value);
   else if (key == "stream_stalled_threshold")
     return SetIntSetting(GetStreamStalledThreshold(), value);
   /* Default dvr settings */

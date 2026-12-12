@@ -31,3 +31,14 @@ the addon will be available as a system addon.
 
 * [Kodi's PVR user support](https://forum.kodi.tv/forumdisplay.php?fid=167)
 * [Kodi's PVR development support](https://forum.kodi.tv/forumdisplay.php?fid=136)
+
+## TLS (HTSP over TLS and HTTPS)
+
+Needs a Tvheadend with TLS support (`--htsps_port`, `--https_port`, `--tls_cert`). In the instance settings enable
+*Use TLS (HTSP/HTTPS)* and set the *TLS port for HTSP* (default 9444) and the *HTTPS port* (default 9443). The
+certificate chain and the host name (SAN / CN, IP SANs) of the server are verified (TLS 1.2 or newer, SNI) against
+Kodi's CA bundle; for a self-signed server or a private CA select its certificate (PEM) in *Trusted certificate*, which
+then is the only trust anchor. *Verify server certificate* off accepts any certificate. A failed handshake is logged
+and notified. All HTTP URLs (WHEP, recordings, images) then use https and the HTTPS port; for inputstream.whep the
+properties `tls_verify` and `ca_file` are set. Kodi's own HTTP stack cannot use a CA file: for images and `/dvrfile`
+its peer check is switched off for the server when a trusted PEM is set or the verification is off.

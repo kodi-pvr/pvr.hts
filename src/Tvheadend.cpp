@@ -12,12 +12,18 @@
 #include "tvheadend/HTSPDemuxer.h"
 #include "tvheadend/HTSPMessage.h"
 #include "tvheadend/HTSPVFS.h"
+#include "tvheadend/WHEPDemuxer.h"
+#include "tvheadend/KodiHttp.h"
+
+#include <chrono>
+#include <thread>
 #include "tvheadend/InstanceSettings.h"
 #include "tvheadend/utilities/LifetimeMapper.h"
 #include "tvheadend/utilities/Logger.h"
 #include "tvheadend/utilities/Utilities.h"
 
 #include "kodi/General.h"
+#include "kodi/gui/dialogs/TextViewer.h"
 #include "kodi/Network.h"
 #include "kodi/tools/StringUtils.h"
 
@@ -30,6 +36,12 @@
 using namespace tvheadend;
 using namespace tvheadend::entity;
 using namespace tvheadend::utilities;
+
+namespace
+{
+constexpr unsigned int HOOK_SIGNAL_INFO = 1; ///< channel menu: signal and descramble info of the playing channel
+constexpr unsigned int HOOK_RETUNE = 2; ///< channel menu: re-tune the playing channel
+} // namespace
 
 CTvheadend::CTvheadend(const kodi::addon::IInstanceInfo& instance)
   : kodi::addon::CInstancePVRClient(instance),
@@ -45,6 +57,9 @@ CTvheadend::CTvheadend(const kodi::addon::IInstanceInfo& instance)
     m_epgMaxDays(EpgMaxFutureDays()),
     m_playingLiveStream(false)
 {
+  m_epgMaxPastDays = EpgMaxPastDays();
+  AddMenuHook(kodi::addon::PVRMenuhook(HOOK_SIGNAL_INFO, 30520, PVR_MENUHOOK_CHANNEL));
+  AddMenuHook(kodi::addon::PVRMenuhook(HOOK_RETUNE, 30521, PVR_MENUHOOK_CHANNEL));
   m_dmx.reserve(m_settings->GetTotalTuners());
   for (int i = 0; i < 1 || i < m_settings->GetTotalTuners(); i++)
   {
@@ -71,6 +86,8 @@ void CTvheadend::Start()
 
 void CTvheadend::Stop()
 {
+  if (auto whep = Whep())
+    whep->Shutdown();
   for (auto* dmx : m_dmx)
     dmx->Close();
 
@@ -535,7 +552,8 @@ PVR_ERROR CTvheadend::GetChannelStreamProperties(
   if (!params.empty())
     path += "?" + kodi::tools::StringUtils::Join(params, "&");
 
-  const std::string url = m_conn->GetWebURL("%s", path.c_str());
+  // with a ticket the URL carries no credentials
+  const std::string url = ticket.empty() ? m_conn->GetWebURL("%s", path.c_str()) : m_conn->GetTicketWebURL("%s", path.c_str());
 
   properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL, url);
   properties.emplace_back(PVR_STREAM_PROPERTY_ISREALTIMESTREAM, "true");
@@ -910,6 +928,92 @@ PVR_ERROR CTvheadend::SetRecordingLastPlayedPosition(const kodi::addon::PVRRecor
   htsmsg_add_u32(m, "playposition",
                  playPosition >= 0 ? playPosition : 0); // Kodi uses -1 when fully watched
   return SendDvrUpdate(m);
+}
+
+// Recordings over WHEP: played by the inputstream.whep addon (a pure playback engine without settings of its
+// own). Everything it needs comes from here, per playback: the WHEP URL of the recording, a ticket (HTSP
+// getTicket whep=1) and the WHEP related settings. Without the addon (or with the HTSP transport) Kodi plays
+// the recording through the addon's own VFS (HTSP byte stream) as before.
+PVR_ERROR CTvheadend::GetRecordingStreamProperties(
+    const kodi::addon::PVRRecording& recording,
+    std::vector<kodi::addon::PVRStreamProperty>& properties)
+{
+  if (!m_settings->UseWHEP())
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  return WhepRecordingProperties(recording.GetRecordingId(), recording.GetTitle(), 0, properties);
+}
+
+PVR_ERROR CTvheadend::WhepRecordingProperties(const std::string& recId, const std::string& title,
+                                              int64_t startOffsetMs,
+                                              std::vector<kodi::addon::PVRStreamProperty>& properties)
+{
+  struct R
+  {
+    const std::string& t;
+    const std::string& i;
+    std::string GetTitle() const { return t; }
+    std::string GetRecordingId() const { return i; }
+  } recording{title, recId};
+  std::string version;
+  bool enabled = false;
+  if (!kodi::IsAddonAvailable("inputstream.whep", version, enabled) || !enabled)
+  {
+    Logger::Log(LogLevel::LEVEL_INFO, "whep: inputstream.whep is not installed or disabled, recording %s uses HTSP",
+                recording.GetRecordingId().c_str());
+    NotifyWhepFallback(recording.GetTitle(), "the add-on inputstream.whep is not installed or disabled");
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  }
+
+  // the recording is addressed by its HTSP dvr entry id
+  const std::string id = recording.GetRecordingId();
+  if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos)
+  {
+    NotifyWhepFallback(recording.GetTitle(), "the recording has no usable id");
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  }
+
+  const std::string scheme = m_settings->GetUseHTTPS() ? "https://" : "http://";
+  std::string url = scheme + m_settings->GetHostname() + ":" + std::to_string(m_settings->GetPortHTTP());
+  if (m_settings->GetHostname().find(':') != std::string::npos)
+    url = scheme + "[" + m_settings->GetHostname() + "]:" + std::to_string(m_settings->GetPortHTTP());
+  url += m_conn->GetWebRoot() + "/whep/recording/" + id;
+
+  properties.emplace_back(PVR_STREAM_PROPERTY_INPUTSTREAM, "inputstream.whep");
+  properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL, url);
+  const std::string ticket = GetWhepTicket();
+  if (!ticket.empty())
+    properties.emplace_back("inputstream.whep.ticket", ticket);
+  // Only the ticket authenticates (short-lived, bound to the WHEP paths). The password is never handed over: listitem
+  // properties are visible to skins and JSON-RPC. The user name (no secret) tells kept sessions of different users apart.
+  if (!m_settings->GetUsername().empty())
+    properties.emplace_back("inputstream.whep.user", m_settings->GetUsername());
+  if (ticket.empty())
+  {
+    properties.clear();
+    NotifyWhepFallback(recording.GetTitle(), "no WHEP ticket from the server");
+    return PVR_ERROR_NOT_IMPLEMENTED;
+  }
+  if (m_settings->GetUseTLS())
+  {
+    if (!m_settings->GetTlsVerify())
+      properties.emplace_back("inputstream.whep.tls_verify", "false");
+    else if (!m_settings->GetTlsTrustedPem().empty())
+      properties.emplace_back("inputstream.whep.ca_file", m_settings->GetTlsTrustedPem());
+  }
+  properties.emplace_back("inputstream.whep.profile",
+                          m_settings->GetStreamingProfile().empty() ? "auto" : m_settings->GetStreamingProfile());
+  properties.emplace_back("inputstream.whep.encrypt", m_settings->WhepEncrypt() ? "true" : "false");
+  properties.emplace_back("inputstream.whep.bandwidth_adaptation", m_settings->WhepBandwidthAdaptation() ? "true" : "false");
+  properties.emplace_back("inputstream.whep.audio_tracks", m_settings->WhepAudioTracks() ? "all" : "best");
+  std::string lang = m_settings->WhepAudioLang();
+  if (lang.empty())
+    lang = kodi::GetLanguage(LANG_FMT_ISO_639_2, false);
+  properties.emplace_back("inputstream.whep.audio_lang", lang);
+  if (startOffsetMs > 0)
+    properties.emplace_back("inputstream.whep.start_ms", std::to_string(startOffsetMs));
+  Logger::Log(LogLevel::LEVEL_DEBUG, "whep: recording %s plays over inputstream.whep %s (ticket %s)", id.c_str(),
+              version.c_str(), ticket.empty() ? "none" : "yes");
+  return PVR_ERROR_NO_ERROR;
 }
 
 PVR_ERROR CTvheadend::GetRecordingLastPlayedPosition(const kodi::addon::PVRRecording& rec,
@@ -1568,6 +1672,13 @@ void CTvheadend::CreateEvent(const Event& event, kodi::addon::PVREPGTag& epg)
 
 void CTvheadend::TransferEvent(const Event& event, EPG_EVENT_STATE state)
 {
+  // Kodi's EPG time frame: events that ended before "now - past days" are of no interest (the server sends them
+  // regardless: it knows nothing about the client's frame)
+  const int pastDays = m_epgMaxPastDays;
+  if (state != EPG_EVENT_DELETED && pastDays > EPG_TIMEFRAME_UNLIMITED &&
+      event.GetStop() < std::time(nullptr) - pastDays * int64_t(24 * 60 * 60))
+    return;
+
   /* Build */
   kodi::addon::PVREPGTag tag;
   CreateEvent(event, tag);
@@ -1627,6 +1738,8 @@ PVR_ERROR CTvheadend::GetEPGForChannel(int channelUid,
     {
       if (ParseEvent(&f->hmf_msg, true, event))
       {
+        if (event.GetStop() < start)
+          continue; // before the time frame Kodi asked for
         /* Callback. */
         TransferEvent(results, event);
         ++n;
@@ -1636,6 +1749,131 @@ PVR_ERROR CTvheadend::GetEPGForChannel(int channelUid,
   htsmsg_destroy(msg);
   Logger::Log(LogLevel::LEVEL_DEBUG, "get epg channel %d events %d", channelUid, n);
 
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::SetEPGMaxPastDays(int iPastDays)
+{
+  // the server has no "past" limit for the EPG; it is applied to the events handed to Kodi (TransferEvent)
+  if (m_epgMaxPastDays != iPastDays)
+  {
+    Logger::Log(LogLevel::LEVEL_DEBUG, "epg max past days: old = %d, new = %d", m_epgMaxPastDays.load(),
+                iPastDays);
+    m_epgMaxPastDays = iPastDays;
+  }
+  return PVR_ERROR_NO_ERROR;
+}
+
+// A finished or running recording of the programme: the dvr entry of the event, else one of the same channel which
+// covers the programme (a manual timer / series rule). offsetMs: where the programme starts in the recording file.
+bool CTvheadend::FindRecordingForEpg(const kodi::addon::PVREPGTag& tag, uint32_t& id, std::string& title,
+                                     int64_t& offsetMs)
+{
+  const int64_t start = tag.GetStartTime(), end = tag.GetEndTime();
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  const Recording* best = nullptr;
+  for (const auto& entry : m_recordings)
+  {
+    const Recording& rec = entry.second;
+    if (!rec.IsRecording() || rec.GetState() == PVR_TIMER_STATE_CONFLICT_NOK)
+      continue; // (IsRecording: completed, aborted, running)
+    // the HTSP transport (/dvrfile) only serves a recording which is complete or in progress
+    if (!m_settings->UseWHEP() && rec.GetState() != PVR_TIMER_STATE_COMPLETED && rec.GetState() != PVR_TIMER_STATE_RECORDING)
+      continue;
+    const bool sameEvent = rec.GetEventId() != 0 && rec.GetEventId() == tag.GetUniqueBroadcastId();
+    const bool covers = rec.GetChannel() == tag.GetUniqueChannelId() &&
+                        rec.GetStart() - rec.GetStartExtra() * 60 <= start + 120 &&
+                        (rec.GetState() == PVR_TIMER_STATE_RECORDING || rec.GetStop() + rec.GetStopExtra() * 60 >= end - 120);
+    if (sameEvent || covers)
+    {
+      best = &rec;
+      if (sameEvent)
+        break;
+    }
+  }
+  if (!best)
+    return false;
+  id = best->GetId();
+  title = best->GetTitle();
+  const int64_t fileStart = best->GetStart() - best->GetStartExtra() * 60;
+  offsetMs = std::max<int64_t>(0, (start - fileStart) * 1000);
+  return true;
+}
+
+bool CTvheadend::EpgInTimeshift(const kodi::addon::PVREPGTag& tag)
+{
+  if (!m_whepActive || m_whepLastChannelId != tag.GetUniqueChannelId())
+    return false;
+  const std::shared_ptr<WHEPDemuxer> whep = Whep();
+  if (!whep)
+    return false;
+  const int64_t behindMs = whep->TimeshiftBehindLiveMs();
+  const int64_t start = tag.GetStartTime(), now = std::time(nullptr);
+  // the programme start must still be in the buffer (a few seconds of margin)
+  return behindMs > 5000 && start <= now && (now - start) * 1000 <= behindMs - 3000;
+}
+
+// EPG catch-up (PVR_ERROR IsEPGTagPlayable / GetEPGTagStreamProperties, Kodi plays the tag with the properties):
+// a) a recording of the programme exists (finished or running): played from the recording, at the programme start
+// b) the programme lies in the timeshift buffer of the channel which plays: the live stream, moved to its start
+PVR_ERROR CTvheadend::IsEPGTagPlayable(const kodi::addon::PVREPGTag& tag, bool& isPlayable)
+{
+  isPlayable = false;
+  if (tag.GetStartTime() > std::time(nullptr))
+    return PVR_ERROR_NO_ERROR; // not yet on air
+  uint32_t id;
+  std::string title;
+  int64_t off;
+  isPlayable = FindRecordingForEpg(tag, id, title, off) || EpgInTimeshift(tag);
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::GetEPGTagStreamProperties(const kodi::addon::PVREPGTag& tag,
+                                                std::vector<kodi::addon::PVRStreamProperty>& properties)
+{
+  uint32_t id;
+  std::string title;
+  int64_t off = 0;
+  if (FindRecordingForEpg(tag, id, title, off))
+  {
+    if (m_settings->UseWHEP() &&
+        WhepRecordingProperties(std::to_string(id), title, off, properties) == PVR_ERROR_NO_ERROR)
+    {
+      Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u at %lld ms over WHEP", id, static_cast<long long>(off));
+      return PVR_ERROR_NO_ERROR;
+    }
+    // HTSP: the recording file over tvheadend's HTTP server (a growing file while it records); the programme
+    // starts after the pre-padding, Kodi has no property to start playback at an offset for it
+    properties.clear();
+    // a short-lived ticket for this recording (getTicket dvrId), no credentials in the URL
+    const std::string ticket = GetDvrTicket(id);
+    if (ticket.empty())
+    {
+      Logger::Log(LogLevel::LEVEL_WARNING, "epg catch-up: no ticket for recording %u, not offered", id);
+      return PVR_ERROR_NOT_IMPLEMENTED;
+    }
+    properties.emplace_back(PVR_STREAM_PROPERTY_STREAMURL,
+                            m_conn->GetTicketWebURL("/dvrfile/%u?ticket=%s", id, kodi::network::URLEncode(ticket).c_str()));
+    Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: recording %u over HTTP", id);
+    return PVR_ERROR_NO_ERROR;
+  }
+  if (EpgInTimeshift(tag))
+  {
+    // play the channel as live (PVR_STREAM_PROPERTY_EPGPLAYBACKASLIVE: Kodi opens the channel stream), and move the
+    // stream to the programme start once it is open
+    m_epgSeekUtc = tag.GetStartTime();
+    m_epgSeekSetAt = std::time(nullptr);
+    properties.emplace_back(PVR_STREAM_PROPERTY_EPGPLAYBACKASLIVE, "true");
+    Logger::Log(LogLevel::LEVEL_INFO, "epg catch-up: programme at %lld inside the timeshift buffer", static_cast<long long>(tag.GetStartTime()));
+    return PVR_ERROR_NO_ERROR;
+  }
+  return PVR_ERROR_NOT_IMPLEMENTED;
+}
+
+PVR_ERROR CTvheadend::IsEPGTagRecordable(const kodi::addon::PVREPGTag& tag, bool& isRecordable)
+{
+  // an event that has ended cannot be recorded (the server would reject the timer)
+  isRecordable = tag.GetEndTime() > std::time(nullptr);
   return PVR_ERROR_NO_ERROR;
 }
 
@@ -1755,6 +1993,34 @@ PVR_ERROR CTvheadend::OnSystemSleep()
 
   // close backend connection
   m_conn->OnSleep();
+  return PVR_ERROR_NO_ERROR;
+}
+
+// Power saving (screen saver / display off): nothing that is playing is touched and the HTSP connection stays
+// (EPG, timers and recordings go on). Idle resources go: the kept WHEP session and the lingering subscriptions of
+// predictive tuning. A new zap sets everything up again, the WHEP session is rebuilt by the next tune.
+PVR_ERROR CTvheadend::OnPowerSavingActivated()
+{
+  m_powerSaving = true;
+  if (!m_whepActive)
+    if (auto whep = Whep())
+      whep->ExpireIdle(0);
+  if (!m_playingLiveStream)
+    for (auto* dmx : m_dmx)
+      dmx->Close();
+  else
+    for (auto* dmx : m_dmx)
+      if (dmx != m_dmx_active)
+        dmx->Close();
+  Logger::Log(LogLevel::LEVEL_DEBUG, "power saving activated: idle subscriptions closed");
+  return PVR_ERROR_NO_ERROR;
+}
+
+PVR_ERROR CTvheadend::OnPowerSavingDeactivated()
+{
+  m_powerSaving = false;
+  // the HTSP connection reconnects by itself; predictive tuning / the WHEP session come back with the next zap
+  Logger::Log(LogLevel::LEVEL_DEBUG, "power saving deactivated");
   return PVR_ERROR_NO_ERROR;
 }
 
@@ -1901,8 +2167,24 @@ PVR_ERROR CTvheadend::GetStreamReadChunkSize(int& chunksize)
   return PVR_ERROR_NO_ERROR;
 }
 
+bool CTvheadend::CanPauseStream()
+{
+  if (m_whepActive)
+    return m_whep && m_whep->CanTimeshift();
+  return HasCapability("timeshift");
+}
+
+bool CTvheadend::CanSeekStream()
+{
+  if (m_whepActive)
+    return m_whep && m_whep->CanTimeshift();
+  return HasCapability("timeshift");
+}
+
 bool CTvheadend::IsRealTimeStream()
 {
+  if (m_whepActive)
+    return m_whep->IsRealTimeStream();
   return m_dmx_active->IsRealTimeStream();
 }
 
@@ -1974,6 +2256,13 @@ void CTvheadend::ConnectionStateChange(const std::string& connectionString,
 
 void CTvheadend::CloseExpiredSubscriptions()
 {
+  // the WHEP session is kept for quick zapping, but not forever
+  if (!m_whepActive)
+    if (auto whep = Whep())
+      whep->ExpireIdle(m_powerSaving ? 0
+                       : m_settings->GetPretunerEnabled() ? std::max(5, m_settings->GetPreTunerCloseDelay())
+                                                          : 30);
+
   // predictive tuning active?
   if (m_dmx.size() > 1)
   {
@@ -3306,8 +3595,243 @@ void CTvheadend::PredictiveTune(uint32_t fromChannelId, uint32_t toChannelId)
     TuneOnOldest(predictedChannelId);
 }
 
+bool CTvheadend::WhepChannelNumber(uint32_t channelId, std::string& number)
+{
+  std::lock_guard<std::recursive_mutex> lock(m_mutex);
+  auto it = m_channels.find(channelId);
+  if (it == m_channels.end() || it->second.GetNum() == 0 || it->second.GetNum() >= UNNUMBERED_CHANNEL)
+    return false;
+  number = std::to_string(it->second.GetNum());
+  if (it->second.GetNumMinor() != 0)
+    number += "." + std::to_string(it->second.GetNumMinor());
+  return true;
+}
+
+/* Prepared channels for WHEP: the server keeps the channels Kodi will most likely zap to ready
+ * (prepared subscription with a GOP cache). Only with predictive tuning enabled (pretuner_enabled, the same
+ * switch as for HTSP): at most total_tuners - 1 neighbours, from the same predictor as for HTSP. */
+void CTvheadend::WhepPrepare(uint32_t fromChannelId, uint32_t toChannelId)
+{
+  if (m_powerSaving)
+  {
+    m_whep->Prepare({});
+    return;
+  }
+  const int maxPrepared = m_settings->GetPretunerEnabled() ? m_settings->GetTotalTuners() - 1 : 0;
+  if (maxPrepared <= 0)
+  {
+    m_whep->Prepare({}); // nothing is prepared (and nothing is re-sent after a reconnect)
+    return;
+  }
+  std::vector<std::string> numbers;
+  {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    for (uint32_t id : m_channelTuningPredictor.PredictAdjacentChannelIds(fromChannelId, toChannelId))
+    {
+      std::string number;
+      if (id != toChannelId && static_cast<int>(numbers.size()) < maxPrepared && WhepChannelNumber(id, number))
+        numbers.push_back(number);
+    }
+  }
+  m_whep->Prepare(numbers);
+}
+
+std::string CTvheadend::GetDvrTicket(uint32_t dvrId)
+{
+  htsmsg_t* m = htsmsg_create_map();
+  htsmsg_add_u32(m, "dvrId", dvrId);
+  {
+    std::unique_lock<std::recursive_mutex> lock(m_conn->Mutex());
+    m = m_conn->SendAndWait(lock, "getTicket", m);
+  }
+  if (!m)
+    return {};
+  std::string ticket;
+  if (const char* str = htsmsg_get_str(m, "ticket"))
+    ticket = str;
+  htsmsg_destroy(m);
+  return ticket;
+}
+
+std::string CTvheadend::GetWhepTicket()
+{
+  // HTSP is reconnecting (server restart): give it a moment to come back, but never wait for it
+  // (the ticket is only an optimization, the transport falls back to HTTP authentication). SendAndWait
+  // would wait for the registration up to the connect timeout.
+  for (int i = 0; i < 5 && !m_conn->IsReady(); i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  if (!m_conn->IsReady())
+    return {};
+
+  htsmsg_t* m = htsmsg_create_map();
+  htsmsg_add_u32(m, "whep", 1);
+
+  {
+    std::unique_lock<std::recursive_mutex> lock(m_conn->Mutex());
+    m = m_conn->SendAndWait(lock, "getTicket", m);
+  }
+  if (!m)
+    return {}; // older server without WHEP tickets: the transport uses HTTP authentication
+
+  std::string ticket;
+  const char* str = htsmsg_get_str(m, "ticket");
+  if (str)
+    ticket = str;
+  htsmsg_destroy(m);
+  return ticket;
+}
+
+void CTvheadend::NotifyWhepFallback(const std::string& what, const std::string& reason)
+{
+  if (m_whepFallbackNotified.exchange(true))
+    return; // once until WHEP has worked again
+  const std::string r = reason.empty() ? "unknown reason" : reason;
+  kodi::QueueFormattedNotification(QUEUE_WARNING, kodi::addon::GetLocalizedString(30522).c_str(), what.c_str(),
+                                   r.c_str());
+}
+
+// text of the "Signal info" channel menu entry: the last signal / descramble data of the playing channel, from the
+// WHEP events or the HTSP subscription (the same data Kodi's codec info shows)
+std::string CTvheadend::SignalInfoText()
+{
+  if (!m_playingLiveStream)
+    return kodi::addon::GetLocalizedString(30525);
+  kodi::addon::PVRSignalStatus sig;
+  kodi::addon::PVRDescrambleInfo di;
+  if (m_whepActive)
+  {
+    m_whep->CurrentSignal(sig);
+    m_whep->CurrentDescrambleInfo(di);
+  }
+  else
+  {
+    m_dmx_active->CurrentSignal(sig);
+    m_dmx_active->CurrentDescrambleInfo(di);
+  }
+  auto pct = [](int v) { return std::to_string(v * 100 / 65535) + " %"; };
+  char buf[160];
+  std::string t = std::string("Transport: ") + (m_whepActive ? "WHEP (WebRTC)" : "HTSP") + "\n";
+  if (!sig.GetAdapterName().empty())
+    t += "Adapter: " + sig.GetAdapterName() + "\n";
+  if (!sig.GetServiceName().empty())
+    t += "Service: " + sig.GetServiceName() + "\n";
+  if (!sig.GetAdapterStatus().empty())
+    t += "Status: " + sig.GetAdapterStatus() + "\n";
+  t += "Signal: " + pct(sig.GetSignal()) + "\nSNR: " + pct(sig.GetSNR()) + "\n";
+  snprintf(buf, sizeof(buf), "BER: %d\nUNC: %d\n", sig.GetBER(), sig.GetUNC());
+  t += buf;
+  if (di.GetCAID() != 0 || di.GetECMTime() != 0)
+  {
+    snprintf(buf, sizeof(buf), "\nDescrambling\nCAID: 0x%04X  Provider: 0x%X  PID: %d\nECM time: %d ms  Hops: %d\n",
+             di.GetCAID(), di.GetProviderID(), di.GetPID(), di.GetECMTime(), di.GetHops());
+    t += buf;
+    if (!di.GetCardSystem().empty())
+      t += "Card system: " + di.GetCardSystem() + "\n";
+    if (!di.GetReader().empty())
+      t += "Reader: " + di.GetReader() + "\n";
+    if (!di.GetFrom().empty())
+      t += "From: " + di.GetFrom() + "\n";
+    if (!di.GetProtocol().empty())
+      t += "Protocol: " + di.GetProtocol() + "\n";
+  }
+  else
+    t += "\nNo descrambling info (free-to-air channel or no key yet)\n";
+  return t;
+}
+
+PVR_ERROR CTvheadend::CallChannelMenuHook(const kodi::addon::PVRMenuhook& menuhook,
+                                          const kodi::addon::PVRChannel& item)
+{
+  const bool playing = m_playingLiveStream && (m_whepActive ? m_whepLastChannelId == item.GetUniqueId()
+                                                   : m_dmx_active->GetChannelId() == item.GetUniqueId());
+  if (menuhook.GetHookId() == HOOK_SIGNAL_INFO)
+  {
+    if (!playing)
+    {
+      kodi::QueueNotification(QUEUE_INFO, "", kodi::addon::GetLocalizedString(30525));
+      return PVR_ERROR_NO_ERROR;
+    }
+    kodi::gui::dialogs::TextViewer::Show(item.GetChannelName(), SignalInfoText());
+    return PVR_ERROR_NO_ERROR;
+  }
+  if (menuhook.GetHookId() == HOOK_RETUNE)
+  {
+    if (!playing)
+    {
+      kodi::QueueNotification(QUEUE_INFO, "", kodi::addon::GetLocalizedString(30525));
+      return PVR_ERROR_NO_ERROR;
+    }
+    if (m_whepActive)
+      m_whep->Retune();
+    else
+      m_retuneRequested = true; // the demux thread re-subscribes (DemuxRead): not underneath its own Read() from the menu thread
+    kodi::QueueNotification(QUEUE_INFO, "", kodi::addon::GetLocalizedString(30526));
+    return PVR_ERROR_NO_ERROR;
+  }
+  return PVR_ERROR_NOT_IMPLEMENTED;
+}
+
+bool CTvheadend::OpenWHEP(const kodi::addon::PVRChannel& chn)
+{
+  std::string number;
+  if (!WhepChannelNumber(chn.GetUniqueId(), number))
+  {
+    Logger::Log(LogLevel::LEVEL_INFO, "whep: channel %u has no usable channel number, using HTSP",
+                chn.GetUniqueId());
+    NotifyWhepFallback(chn.GetChannelName(), "the channel has no usable channel number");
+    return false;
+  }
+  std::shared_ptr<WHEPDemuxer> whep = Whep();
+  if (!whep)
+  {
+    whep = std::make_shared<WHEPDemuxer>(
+        m_settings, *this, [this] { return GetWhepTicket(); }, [this] { return m_conn->GetWebRoot(); });
+    whep->SetHttpFn(KodiHttp);
+    std::lock_guard<std::mutex> lk(m_whepPtrMutex);
+    m_whep = whep;
+  }
+  if (!whep->Open(number))
+  {
+    if (whep->Aborted())
+    {
+      // Kodi is closing the player: nothing to fall back to
+      Logger::Log(LogLevel::LEVEL_INFO, "whep: open of channel %s aborted", number.c_str());
+      m_whepAborted = true;
+      return false;
+    }
+    Logger::Log(LogLevel::LEVEL_WARNING, "whep: unable to stream channel %s, falling back to HTSP",
+                number.c_str());
+    NotifyWhepFallback(chn.GetChannelName(), whep->LastError());
+    return false;
+  }
+  m_whepFallbackNotified = false; // WHEP works: the next fallback is news again
+  WhepPrepare(m_whepLastChannelId ? m_whepLastChannelId : chn.GetUniqueId(), chn.GetUniqueId());
+  m_whepLastChannelId = chn.GetUniqueId();
+  return true;
+}
+
 bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
 {
+  m_whepActive = false;
+  if (m_settings->UseWHEP())
+  {
+    DropAITReplay();
+    m_whepAborted = false;
+    if (OpenWHEP(chn))
+    {
+      const int64_t seekUtc = m_epgSeekUtc.exchange(0);
+      if (seekUtc > 0 && std::time(nullptr) - m_epgSeekSetAt < 30)
+        if (const std::shared_ptr<WHEPDemuxer> w = Whep())
+          w->SeekToWallTime(seekUtc); // catch-up inside the timeshift buffer
+      m_whepActive = true;
+      m_streamchange = false;
+      m_playingLiveStream = true;
+      return true;
+    }
+    if (m_whepAborted)
+      return false; // an abort is not a failure of the transport: no HTSP subscription on a closing player
+  }
+
   HTSPDemuxer* oldest = m_dmx[0];
 
   if (m_dmx.size() == 1)
@@ -3370,6 +3894,16 @@ bool CTvheadend::OpenLiveStream(const kodi::addon::PVRChannel& chn)
 
 DEMUX_PACKET* CTvheadend::DemuxRead()
 {
+  if (m_whepActive)
+    return m_whep->Read();
+
+  if (m_retuneRequested.exchange(false) && m_playingLiveStream)
+  {
+    if (!m_dmx_active->Open(m_dmx_active->GetChannelId(),
+                            m_dmx.size() == 1 ? SUBSCRIPTION_WEIGHT_SERVERCONF : SUBSCRIPTION_WEIGHT_NORMAL))
+      Logger::Log(LogLevel::LEVEL_ERROR, "re-tune of the playing channel failed");
+  }
+
   DEMUX_PACKET* pkt = nullptr;
 
   if (m_streamchange)
@@ -3407,6 +3941,14 @@ void CTvheadend::CloseLiveStream()
 {
   DropAITReplay();
 
+  if (m_whepActive)
+  {
+    m_whepActive = false;
+    m_whep->Close();
+    m_playingLiveStream = false;
+    return;
+  }
+
   // If predictive tuning is active, demuxers will be closed automatically once they are expired.
   if (m_dmx.size() == 1)
     m_dmx_active->Close();
@@ -3417,12 +3959,21 @@ void CTvheadend::CloseLiveStream()
 void CTvheadend::DemuxFlush()
 {
   DropAITReplay();
+  if (m_whepActive)
+  {
+    m_whep->Flush();
+    return;
+  }
   m_dmx_active->Flush();
 }
 
 void CTvheadend::DemuxAbort()
 {
   DropAITReplay();
+  if (auto whep = Whep())
+    whep->Abort();
+  if (m_whepActive)
+    return;
   // If predictive tuning is active, demuxers will be closed/aborted automatically once they are expired.
   if (m_dmx.size() == 1)
     m_dmx_active->Abort();
@@ -3437,46 +3988,70 @@ void CTvheadend::DropAITReplay()
 
 bool CTvheadend::SeekTime(double time, bool backward, double& startpts)
 {
+  if (m_whepActive)
+    return m_whep->SeekTime(time, backward, startpts);
   return m_dmx_active->Seek(time, backward, startpts);
 }
 
 void CTvheadend::SetSpeed(int speed)
 {
+  if (m_whepActive)
+  {
+    m_whep->SetSpeed(speed);
+    return;
+  }
   m_dmx_active->Speed(speed);
 }
 
 void CTvheadend::FillBuffer(bool mode)
 {
+  if (m_whepActive)
+    return;
   m_dmx_active->FillBuffer(mode);
 }
 
 PVR_ERROR CTvheadend::GetStreamProperties(std::vector<kodi::addon::PVRStreamProperties>& streams)
 {
+  if (m_whepActive)
+    return m_whep->CurrentStreams(streams);
   return m_dmx_active->CurrentStreams(streams);
 }
 
 PVR_ERROR CTvheadend::GetSignalStatus(int channelUid, kodi::addon::PVRSignalStatus& sig)
 {
+  if (m_whepActive)
+    return m_whep->CurrentSignal(sig);
   return m_dmx_active->CurrentSignal(sig);
 }
 
 PVR_ERROR CTvheadend::GetDescrambleInfo(int channelUid, kodi::addon::PVRDescrambleInfo& info)
 {
+  if (m_whepActive)
+    return m_whep->CurrentDescrambleInfo(info);
   return m_dmx_active->CurrentDescrambleInfo(info);
 }
 
 void CTvheadend::PauseStream(bool paused)
 {
+  if (m_whepActive)
+  {
+    m_whep->PauseStream(paused);
+    return;
+  }
   m_dmx_active->Pause(paused);
 }
 
 bool CTvheadend::IsTimeshifting()
 {
+  if (m_whepActive)
+    return m_whep->IsTimeshifting();
   return m_dmx_active->IsTimeShifting();
 }
 
 PVR_ERROR CTvheadend::GetStreamTimes(kodi::addon::PVRStreamTimes& times)
 {
+  if (m_whepActive)
+    return m_whep->GetStreamTimes(times);
   if (m_playingLiveStream)
   {
     return m_dmx_active->GetStreamTimes(times);
