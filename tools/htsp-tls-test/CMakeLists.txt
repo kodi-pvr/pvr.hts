@@ -1,0 +1,16 @@
+# Host test of the HTSP (over TLS) socket code of the addon (src/tvheadend/utilities/TCPSocket.cpp) without Kodi.
+# cmake -S tools/htsp-tls-test -B build && make -C build -j6
+cmake_minimum_required(VERSION 3.5...4.0)
+project(htsp-tls-test CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+set(DEPS "$ENV{WHEP_DEPS_PREFIX}" CACHE PATH "static deps prefix (ci/build-deps.sh linux-x86_64)")
+find_package(Threads REQUIRED)
+set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+add_executable(htsp-tls-test main.cpp ${ROOT}/src/tvheadend/utilities/TCPSocket.cpp)
+target_include_directories(htsp-tls-test PRIVATE ${DEPS}/include ${ROOT}/lib ${ROOT}/src/tvheadend/utilities)
+target_compile_options(htsp-tls-test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(htsp-tls-test PRIVATE ${DEPS}/lib/libssl.a ${DEPS}/lib/libcrypto.a Threads::Threads ${CMAKE_DL_LIBS})

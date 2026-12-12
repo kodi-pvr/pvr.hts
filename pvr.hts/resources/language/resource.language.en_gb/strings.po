@@ -82,7 +82,27 @@ msgctxt "#30013"
 msgid "Threshold for reconnect on stalled streams (seconds)"
 msgstr ""
 
-#empty strings from id 30014 to 30049
+msgctxt "#30014"
+msgid "Use TLS (HTSP/HTTPS)"
+msgstr ""
+
+msgctxt "#30015"
+msgid "TLS port for HTSP"
+msgstr ""
+
+msgctxt "#30016"
+msgid "HTTPS port"
+msgstr ""
+
+msgctxt "#30017"
+msgid "Verify server certificate"
+msgstr ""
+
+msgctxt "#30018"
+msgid "Trusted certificate (PEM file)"
+msgstr ""
+
+#empty strings from id 30019 to 30049
 
 msgctxt "#30050"
 msgid "Auto recordings"
@@ -512,4 +532,15 @@ msgstr ""
 
 msgctxt "#30607"
 msgid "Start before"
+msgstr ""
+msgctxt "#30529"
+msgid "TLS connection to the server failed: %s"
+msgstr ""
+
+msgctxt "#30530"
+msgid "On (default): the certificate and host name of the server are verified (HTSP, WHEP and the HTTPS fetches of Kodi). Off: nothing is verified, anyone on the path can read and change the traffic; only for a test setup."
+msgstr ""
+
+msgctxt "#30531"
+msgid "PEM file with the certificate of a self-signed server or of a private CA: the HTSP and WHEP connections are verified against it only. Kodi's own HTTPS fetches (images, recordings over HTTP, HTTP streams) have no CA file option: for them the certificate of this server is NOT verified. Use a certificate of a CA known to Kodi if that matters."
 msgstr ""

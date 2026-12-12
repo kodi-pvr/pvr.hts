@@ -787,6 +787,9 @@ namespace kissnet
 		///Construct an invalid socket
 		socket() = default;
 
+		///The operating system socket (pvr.hts layers its own OpenSSL session on a connected TCP socket)
+		SOCKET get_native_socket() const { return sock; }
+
 		///socket<> isn't copyable
 		socket(const socket&) = delete;
 

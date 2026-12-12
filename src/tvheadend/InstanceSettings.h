@@ -31,9 +31,17 @@ public:
    */
   std::string GetHostname() const { return m_strHostname; }
   const char* GetConstCharHostname() const { return m_strHostname.c_str(); }
-  int GetPortHTSP() const { return m_iPortHTSP; }
-  int GetPortHTTP() const { return m_iPortHTTP; }
-  bool GetUseHTTPS() const { return m_bUseHTTPS; }
+  /// TLS on: the HTSP over TLS port; else the plain HTSP port
+  int GetPortHTSP() const { return m_bUseTLS ? m_iPortHTSPS : m_iPortHTSP; }
+  /// TLS on: the HTTPS port; else the plain HTTP port
+  int GetPortHTTP() const { return m_bUseTLS ? m_iPortHTTPS : m_iPortHTTP; }
+  /// https:// for all HTTP URLs (TLS on, or the older 'Use HTTPS' for a TLS terminating proxy on the HTTP port)
+  bool GetUseHTTPS() const { return m_bUseTLS || m_bUseHTTPS; }
+  /// HTSP over TLS and https:// with the HTTPS port
+  bool GetUseTLS() const { return m_bUseTLS; }
+  bool GetTlsVerify() const { return m_bTlsVerify; }
+  /// PEM file of the trusted (self-signed / private CA) server certificate, empty: Kodi's CA bundle
+  std::string GetTlsTrustedPem() const { return m_strTlsTrustedPem; }
   std::string GetUsername() const { return m_strUsername; }
   std::string GetPassword() const { return m_strPassword; }
   std::string GetWolMac() const { return m_strWolMac; }
@@ -109,6 +117,11 @@ private:
   int m_iPortHTSP;
   int m_iPortHTTP;
   bool m_bUseHTTPS;
+  bool m_bUseTLS = false;
+  int m_iPortHTSPS = 9444;
+  int m_iPortHTTPS = 9443;
+  bool m_bTlsVerify = true;
+  std::string m_strTlsTrustedPem;
   std::string m_strUsername;
   std::string m_strPassword;
   std::string m_strWolMac;

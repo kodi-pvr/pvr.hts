@@ -134,6 +134,7 @@ private:
   PVR_CONNECTION_STATE m_state;
 
   std::atomic<bool> m_stopProcessing = false;
+  std::string m_lastTlsError; ///< last TLS failure reason notified (Process thread only)
 };
 
 } // namespace tvheadend
