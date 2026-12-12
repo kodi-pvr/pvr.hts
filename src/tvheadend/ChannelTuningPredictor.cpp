@@ -72,3 +72,24 @@ uint32_t ChannelTuningPredictor::PredictNextChannelId(uint32_t tuningFrom, uint3
   else
     return CHANNEL_ID_NONE;
 }
+
+std::vector<uint32_t> ChannelTuningPredictor::PredictAdjacentChannelIds(uint32_t tuningFrom,
+                                                                        uint32_t tuningTo) const
+{
+  std::vector<uint32_t> ids;
+  auto toIt = GetIterator(tuningTo);
+  if (toIt == m_channels.cend())
+    return ids;
+  auto nextIt = std::next(toIt, 1);
+  uint32_t next = nextIt != m_channels.cend() ? nextIt->first : CHANNEL_ID_NONE;
+  uint32_t prev = toIt != m_channels.cbegin() ? std::prev(toIt, 1)->first : CHANNEL_ID_NONE;
+  // zapping down: the previous channel is the likelier one
+  auto fromIt = GetIterator(tuningFrom);
+  bool down = fromIt != m_channels.cend() && toIt != m_channels.cbegin() && std::prev(fromIt, 1) == toIt;
+  uint32_t first = down ? prev : next, second = down ? next : prev;
+  if (first != CHANNEL_ID_NONE)
+    ids.push_back(first);
+  if (second != CHANNEL_ID_NONE)
+    ids.push_back(second);
+  return ids;
+}

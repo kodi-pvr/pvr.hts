@@ -94,6 +94,10 @@ set(HTS_SOURCES_TVHEADEND
                 src/tvheadend/Profile.h
                 src/tvheadend/Subscription.cpp
                 src/tvheadend/Subscription.h
+                src/tvheadend/WHEPDemuxer.cpp
+                src/tvheadend/KodiHttp.cpp
+                src/tvheadend/KodiHttp.h
+                src/tvheadend/WHEPDemuxer.h
                 src/tvheadend/TimeRecordings.cpp
                 src/tvheadend/TimeRecordings.h)
 
