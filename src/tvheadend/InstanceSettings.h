@@ -68,7 +68,11 @@ public:
   bool WhepOfferH265() const { return m_bWhepOfferH265; }
   bool WhepAudioTracks() const { return m_bWhepAudioTracks; }
   std::string WhepAudioLang() const { return m_strWhepAudioLang; }
+  #ifdef HTS_ENABLE_WHEP
   bool UseWHEP() const { return m_iStreamingTransport == 1; }
+#else
+  bool UseWHEP() const { return false; } // built without WebRTC (ENABLE_WHEP=OFF): always HTSP
+#endif
   int GetDvrPriority() const { return m_iDvrPriority; }
   int GetDvrDupdetect() const { return m_iDvrDupdetect; }
   int GetDvrLifetime(bool asEnum = false) const;

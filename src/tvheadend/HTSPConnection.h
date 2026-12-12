@@ -64,6 +64,12 @@ public:
                         int iResponseTimeout = -1);
 
   int GetProtocol() const;
+  /// the HTSP session is registered (false while the connection is down / reconnecting)
+  bool IsReady() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(m_mutex);
+    return m_ready;
+  }
 
   /// URL of the server's HTTP side with the user:pass@ credentials (images; no ticket exists for them)
   std::string GetWebURL(const char* fmt, ...) const;
