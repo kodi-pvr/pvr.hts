@@ -82,7 +82,25 @@ msgctxt "#30013"
 msgid "Threshold for reconnect on stalled streams (seconds)"
 msgstr ""
 
-#empty strings from id 30014 to 30049
+msgctxt "#30014"
+msgid "Encryption (HTSP)"
+msgstr ""
+
+#empty string with id 30015
+
+msgctxt "#30016"
+msgid "HTTPS port"
+msgstr ""
+
+msgctxt "#30017"
+msgid "Verify server certificate"
+msgstr ""
+
+msgctxt "#30018"
+msgid "Trusted certificate (PEM file)"
+msgstr ""
+
+#empty strings from id 30023 to 30049
 
 msgctxt "#30050"
 msgid "Auto recordings"
@@ -512,4 +530,44 @@ msgstr ""
 
 msgctxt "#30607"
 msgid "Start before"
+msgstr ""
+
+msgctxt "#30529"
+msgid "Encrypted connection to the server failed: %s"
+msgstr ""
+
+msgctxt "#30530"
+msgid "On (default): the certificate and host name of the server are verified (HTSP and the HTTPS fetches of Kodi). Off: nothing is verified, anyone on the path can read and change the traffic; only for a test setup."
+msgstr ""
+
+msgctxt "#30531"
+msgid "PEM file with the certificate of a self-signed server or of a private CA: the HTSP connection is verified against it only. Kodi's own HTTPS fetches (images, HTTP streams) have no CA file option: for them the certificate of this server is NOT verified. Use a certificate of a CA known to Kodi if that matters."
+msgstr ""
+
+msgctxt "#30019"
+msgid "Off"
+msgstr ""
+
+msgctxt "#30020"
+msgid "If offered by the server"
+msgstr ""
+
+msgctxt "#30021"
+msgid "Required (fail if not offered)"
+msgstr ""
+
+msgctxt "#30022"
+msgid "Server certificate fingerprint (SHA-256, optional)"
+msgstr ""
+
+msgctxt "#30532"
+msgid "Use https:// for everything over HTTP (HTTP streams, images) with the HTTPS port of tvheadend. Independent of the HTSP encryption."
+msgstr ""
+
+msgctxt "#30533"
+msgid "HTSP encryption with STARTTLS on the HTSP port (TLS 1.2 or newer, tvheadend must have HTSP encryption enabled). If offered: used when the server offers it (a man in the middle could suppress the offer; use Required to prevent that). Required: no connection and no password is sent unless the connection is encrypted."
+msgstr ""
+
+msgctxt "#30534"
+msgid "SHA-256 fingerprint of the HTSP server certificate as shown in the tvheadend web UI (AB:CD:...). If set the server certificate must match it (pinning for a self-signed certificate); the chain and host name are then not checked. Applies to HTSP only."
 msgstr ""
