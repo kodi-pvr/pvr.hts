@@ -5,6 +5,7 @@
  *  See LICENSE.md for more information.
  */
 
+#include <kodi/Filesystem.h>
 #include "InstanceSettings.h"
 
 #include "HTSPTypes.h"
@@ -21,6 +22,7 @@ const std::string DEFAULT_HOST = "127.0.0.1";
 const bool DEFAULT_USE_HTTPS = false;
 const int DEFAULT_HTTP_PORT = 9981;
 const int DEFAULT_HTSP_PORT = 9982;
+const int DEFAULT_HTTPS_PORT = 9443;
 const std::string DEFAULT_USERNAME = "";
 const std::string DEFAULT_PASSWORD = "";
 const std::string DEFAULT_WOL_MAC = "";
@@ -81,6 +83,17 @@ void InstanceSettings::ReadSettings()
   SetPortHTSP(ReadIntSetting("htsp_port", DEFAULT_HTSP_PORT));
   SetPortHTTP(ReadIntSetting("http_port", DEFAULT_HTTP_PORT));
   SetUseHTTPS(ReadBoolSetting("https", DEFAULT_USE_HTTPS));
+  {
+    const int enc = ReadIntSetting("encryption", static_cast<int>(Encryption::IF_OFFERED));
+    m_encryption = enc <= 0 ? Encryption::OFF : (enc >= 2 ? Encryption::REQUIRED : Encryption::IF_OFFERED);
+  }
+  m_strTlsFingerprint = ReadStringSetting("tls_fingerprint", "");
+  m_iPortHTTPS = ReadIntSetting("https_port", DEFAULT_HTTPS_PORT);
+  m_bTlsVerify = ReadBoolSetting("tls_verify", true);
+  m_strTlsTrustedPem = ReadStringSetting("tls_ca", "");
+  if (m_strTlsTrustedPem.compare(0, 10, "special://") == 0) // the file browser may return Kodi paths
+    m_strTlsTrustedPem = kodi::vfs::TranslateSpecialProtocol(m_strTlsTrustedPem);
+  MigrateSettings();
   SetUsername(ReadStringSetting("user", DEFAULT_USERNAME));
   SetPassword(ReadStringSetting("pass", DEFAULT_PASSWORD));
   SetWolMac(ReadStringSetting("wol_mac", DEFAULT_WOL_MAC));
@@ -104,6 +117,11 @@ void InstanceSettings::ReadSettings()
   /* Streaming */
   SetStreamingProfile(ReadStringSetting("streaming_profile", DEFAULT_STREAMING_PROFILE));
   SetStreamingHTTP(ReadBoolSetting("streaming_http", DEFAULT_STREAMING_HTTP));
+  SetStreamingTransport(ReadIntSetting("streaming_transport", 0));
+  m_bWhepAudioTracks = ReadBoolSetting("whep_audio_tracks", true);
+  m_bWhepBandwidthAdaptation = ReadBoolSetting("whep_bandwidth_adaptation", true);
+  m_bWhepOfferH265 = ReadBoolSetting("whep_offer_h265", true);
+  m_strWhepAudioLang = ReadStringSetting("whep_audio_lang", "");
   SetStreamStalledThreshold(
       ReadIntSetting("stream_stalled_threshold", DEFAULT_STREAM_STALLED_THRESHOLD));
 
@@ -126,6 +144,23 @@ void InstanceSettings::ReadSettings()
       ReadBoolSetting("dvr_use_backend_folder_creation", DEFAULT_DVR_USE_BACKEND_FOLDER_CREATION));
 }
 
+/*
+ * "Use HTTPS" used to mean https:// to the HTTP port (a TLS terminating proxy). It now selects the HTTPS port of
+ * Tvheadend (tvheadend#2516): once, an enabled "Use HTTPS" keeps working by setting the HTTPS port to the HTTP port.
+ */
+void InstanceSettings::MigrateSettings()
+{
+  if (ReadBoolSetting("https_port_migrated", false))
+    return;
+
+  if (m_bUseHTTPS)
+  {
+    m_iPortHTTPS = m_iPortHTTP;
+    m_instance.SetInstanceSettingInt("https_port", m_iPortHTTPS);
+  }
+  m_instance.SetInstanceSettingBoolean("https_port_migrated", true);
+}
+
 ADDON_STATUS InstanceSettings::SetSetting(const std::string& key,
                                           const kodi::addon::CSettingValue& value)
 {
@@ -133,11 +168,33 @@ ADDON_STATUS InstanceSettings::SetSetting(const std::string& key,
   if (key == "host")
     return SetStringSetting(GetHostname(), value);
   else if (key == "htsp_port")
-    return SetIntSetting(GetPortHTSP(), value);
+    return SetIntSetting(m_iPortHTSP, value);
   else if (key == "http_port")
-    return SetIntSetting(GetPortHTTP(), value);
+    return SetIntSetting(m_iPortHTTP, value);
   else if (key == "https")
-    return SetBoolSetting(GetUseHTTPS(), value);
+    return SetBoolSetting(m_bUseHTTPS, value);
+  else if (key == "encryption")
+  {
+    const int enc = value.GetInt();
+    const Encryption e = enc <= 0 ? Encryption::OFF : (enc >= 2 ? Encryption::REQUIRED : Encryption::IF_OFFERED);
+    return e == m_encryption ? ADDON_STATUS_OK : ADDON_STATUS_NEED_RESTART;
+  }
+  else if (key == "tls_fingerprint")
+    return SetStringSetting(m_strTlsFingerprint, value);
+  else if (key == "https_port_migrated")
+    return ADDON_STATUS_OK; // bookkeeping, not used
+  else if (key == "https_port")
+    return SetIntSetting(m_iPortHTTPS, value);
+  else if (key == "tls_verify")
+    return SetBoolSetting(m_bTlsVerify, value);
+  else if (key == "tls_ca")
+  {
+    // compared translated, like ReadSettings keeps it (the file browser returns special:// paths)
+    std::string v = value.GetString();
+    if (v.compare(0, 10, "special://") == 0)
+      v = kodi::vfs::TranslateSpecialProtocol(v);
+    return v == m_strTlsTrustedPem ? ADDON_STATUS_OK : ADDON_STATUS_NEED_RESTART;
+  }
   else if (key == "user")
     return SetStringSetting(GetUsername(), value);
   else if (key == "pass")
@@ -183,6 +240,16 @@ ADDON_STATUS InstanceSettings::SetSetting(const std::string& key,
     return SetStringSetting(GetStreamingProfile(), value);
   else if (key == "streaming_http")
     return SetBoolSetting(GetStreamingHTTP(), value);
+  else if (key == "streaming_transport")
+    return SetIntSetting(GetStreamingTransport(), value);
+  else if (key == "whep_bandwidth_adaptation")
+    return SetBoolSetting(m_bWhepBandwidthAdaptation, value);
+  else if (key == "whep_offer_h265")
+    return SetBoolSetting(m_bWhepOfferH265, value);
+  else if (key == "whep_audio_tracks")
+    return SetBoolSetting(m_bWhepAudioTracks, value);
+  else if (key == "whep_audio_lang")
+    return SetStringSetting(m_strWhepAudioLang, value);
   else if (key == "stream_stalled_threshold")
     return SetIntSetting(GetStreamStalledThreshold(), value);
   /* Default dvr settings */
