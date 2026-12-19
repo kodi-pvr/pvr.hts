@@ -7,7 +7,7 @@ msgstr ""
 "Project-Id-Version: KODI Main\n"
 "Report-Msgid-Bugs-To: translations@kodi.tv\n"
 "POT-Creation-Date: YEAR-MO-DA HO:MI+ZONE\n"
-"PO-Revision-Date: 2026-10-26 07:45+0000\n"
+"PO-Revision-Date: 2026-12-15 03:18+0000\n"
 "Last-Translator: Massimo Pissarello <mapi68@gmail.com>\n"
 "Language-Team: Italian <https://kodi.weblate.cloud/projects/kodi-add-ons-pvr-clients/pvr-hts/it_it/>\n"
 "Language: it_it\n"
@@ -15,7 +15,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 2026.10.1\n"
+"X-Generator: Weblate 2026.12.2\n"
 
 msgctxt "Addon Summary"
 msgid "Kodi's frontend for Tvheadend"
@@ -23,7 +23,7 @@ msgstr "Frontend Kodi per Tvheadend"
 
 msgctxt "Addon Description"
 msgid "Tvheadend frontend; supporting streaming of Live TV & Recordings, EPG, Timers"
-msgstr "Frontend Tvheadend; supporta lo stream e la registrazione di Live TV, EPG, timer"
+msgstr "Frontend Tvheadend; supporta lo streaming e la registrazione di Live TV, EPG, timer"
 
 msgctxt "#30000"
 msgid "Connection settings"
@@ -31,7 +31,7 @@ msgstr "Impostazioni connessione"
 
 msgctxt "#30001"
 msgid "Tvheadend hostname or IP address"
-msgstr "Nome host Tvheadend o indirizzo IP"
+msgstr "Nome host o indirizzo IP di Tvheadend"
 
 msgctxt "#30002"
 msgid "HTTP port"
@@ -75,7 +75,7 @@ msgstr "Usa HTTPS"
 
 msgctxt "#30012"
 msgid "Server MAC for Wake-on-LAN"
-msgstr "Server MAC per Wake-on-LAN"
+msgstr "MAC del server per Wake-on-LAN"
 
 msgctxt "#30013"
 msgid "Threshold for reconnect on stalled streams (seconds)"
@@ -196,32 +196,32 @@ msgstr "Registra al massimo una volta al giorno"
 #. Prevent duplicate episodes representation
 msgctxt "#30362"
 msgid "This rule only: Record if episode number differs"
-msgstr "Unica regola: registra se il numero dell'episodio è diverso"
+msgstr "Solo questa regola: registra se il numero dell'episodio è diverso"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30363"
 msgid "This rule only: Record if episode name differs"
-msgstr "Unica regola: registra se il nome dell'episodio è diverso"
+msgstr "Solo questa regola: registra se il nome dell'episodio è diverso"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30364"
 msgid "This rule only: Record if title differs"
-msgstr "Unica regola: registra se il titolo è diverso"
+msgstr "Solo questa regola: registra se il titolo è diverso"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30365"
 msgid "This rule only: Record if description differs"
-msgstr "Unica regola: registra se la descrizione è diversa"
+msgstr "Solo questa regola: registra se la descrizione è diversa"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30366"
 msgid "This rule only: Record max once per week"
-msgstr "Unica regola: registra massimo una volta alla settimana"
+msgstr "Solo questa regola: registra al massimo una volta alla settimana"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30367"
 msgid "This rule only: Record max once per day"
-msgstr "Unica regola: registra massimo una volta al giorno"
+msgstr "Solo questa regola: registra al massimo una volta al giorno"
 
 #. Recording priority representation
 msgctxt "#30368"
@@ -231,7 +231,7 @@ msgstr "Predefinito"
 #. Timer type representation
 msgctxt "#30369"
 msgid "Timer rule (series link)"
-msgstr "Regola timer (serie collegate)"
+msgstr "Regola timer (collegamento serie)"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30370"
@@ -241,12 +241,12 @@ msgstr "Registra al massimo una volta al mese"
 #. Prevent duplicate episodes representation
 msgctxt "#30371"
 msgid "This rule only: Record max once per month"
-msgstr "Unica regola: registra al massimo una volta al mese"
+msgstr "Solo questa regola: registra al massimo una volta al mese"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30372"
 msgid "Record if unique episode according EPG/XMLTV"
-msgstr "Registra se episodio unico secondo EPG/XMLTV"
+msgstr "Registra se l'episodio è unico secondo EPG/XMLTV"
 
 #. Prevent duplicate episodes representation
 msgctxt "#30373"
@@ -321,7 +321,7 @@ msgstr "3 anni"
 #. Recording lifetime representation
 msgctxt "#30388"
 msgid "Until space needed"
-msgstr "Fino allo spazio necessario"
+msgstr "Fino a quando serve spazio"
 
 #. Recording lifetime representation
 msgctxt "#30389"
@@ -340,7 +340,7 @@ msgstr "Usa impostazioni del backend per la creazione della cartella delle regis
 
 msgctxt "#30400"
 msgid "Predictive tuning"
-msgstr "Prevedi sintonizzazione"
+msgstr "Sintonizzazione predittiva"
 
 msgctxt "#30401"
 msgid "Number of subscriptions to use"
@@ -352,7 +352,7 @@ msgstr "Ritardo chiusura sottoscrizione inutilizzata (secondi)"
 
 msgctxt "#30403"
 msgid "Use predictive tuning to speedup channel switches"
-msgstr "Usa prevedi sintonizzazione per accelerare il cambio canale"
+msgstr "Usa la sintonizzazione predittiva per velocizzare il cambio canale"
 
 msgctxt "#30450"
 msgid "No free adapter available"
@@ -408,7 +408,7 @@ msgstr "Trasferimento dati"
 
 msgctxt "#30504"
 msgid "Stream read chunk size for recordings (KB)"
-msgstr "Dimensione blocco lettura flusso per registrazioni (KB)"
+msgstr "Dimensione blocco di lettura del flusso per le registrazioni (KB)"
 
 msgctxt "#30505"
 msgid "Use HTTP streaming for channels"
