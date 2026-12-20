@@ -115,6 +115,7 @@
 #include <memory>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <cassert>
 #include <stdexcept>
