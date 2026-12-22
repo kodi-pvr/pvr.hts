@@ -1,3 +1,6 @@
+v22.10.0
+- Add support for playing recordings through the backend streaming profile (HTSPv47+)
+
 v22.9.8
 - Fix memory use growing until Kodi is closed by the system while live TV is not being read, e.g. after switching off the TV
 - Fix the user's streaming profile being ignored for HTTP channel streams when the server allows anonymous streaming
