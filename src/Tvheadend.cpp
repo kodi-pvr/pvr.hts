@@ -2994,9 +2994,6 @@ void CTvheadend::ParseRecordingDelete(htsmsg_t* msg)
 
 bool CTvheadend::ParseEvent(htsmsg_t* msg, bool bAdd, Event& evt)
 {
-  /* Recordings complete */
-  SyncDvrCompleted();
-
   /* Validate */
   uint32_t id = 0;
   if (htsmsg_get_u32(msg, "eventId", &id))
@@ -3180,6 +3177,10 @@ bool CTvheadend::ParseEvent(htsmsg_t* msg, bool bAdd, Event& evt)
 
 void CTvheadend::ParseEventAddOrUpdate(htsmsg_t* msg, bool bAdd)
 {
+  /* Recordings complete. Don't move this into ParseEvent(): GetEPGForChannel()
+     calls that without m_mutex. */
+  SyncDvrCompleted();
+
   Event evt;
 
   /* Parse */
