@@ -18,6 +18,7 @@ extern "C"
 #include "utilities/Logger.h"
 #include "utilities/TCPSocket.h"
 
+#include "kodi/Filesystem.h"
 #include "kodi/Network.h"
 #include "kodi/addon-instance/PVR.h"
 #include "kodi/tools/StringUtils.h"
@@ -170,14 +171,18 @@ bool IsIPv6NumericHost(const std::string& str)
 
 } // unnamed namespace
 
-std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+std::string HTSPConnection::BuildWebURL(bool credentials, const char* fmt, va_list va) const
 {
   // Generate the authentication string (user:pass@)
-  std::string auth = m_settings->GetUsername();
-  if (!(auth.empty() || m_settings->GetPassword().empty()))
-    auth += ":" + m_settings->GetPassword();
-  if (!auth.empty())
-    auth += "@";
+  std::string auth;
+  if (credentials)
+  {
+    auth = m_settings->GetUsername();
+    if (!(auth.empty() || m_settings->GetPassword().empty()))
+      auth += ":" + m_settings->GetPassword();
+    if (!auth.empty())
+      auth += "@";
+  }
 
   const char* proto = m_settings->GetUseHTTPS() ? "https" : "http";
   bool isIPv6 = IsIPv6NumericHost(m_settings->GetHostname());
@@ -185,14 +190,50 @@ std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
       "%s://%s%s%s%s:%d", proto, auth.c_str(), isIPv6 ? "[" : "", m_settings->GetHostname().c_str(),
       isIPv6 ? "]" : "", m_settings->GetPortHTTP());
 
-  va_list va;
-
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
-  va_start(va, fmt);
   url += m_webRoot;
   url += kodi::tools::StringUtils::FormatV(fmt, va);
-  va_end(va);
 
+  // Kodi's own HTTP stack fetches these URLs (images, /dvrfile, streams) with its CA bundle.
+  // CurlFile has no option for a CA file (only the global cainfo of advancedsettings / its bundled
+  // cacert.pem): when verification is switched off, or a trusted PEM is configured for a
+  // self-signed server, the peer check of THIS URL is switched off ("|verifypeer=false", per URL,
+  // no global effect). The HTSP connection itself is verified against the PEM; for these HTTPS
+  // fetches the PEM cannot be applied (the addon cannot route Kodi's image / file / stream fetches
+  // through its own TLS client). The setting help says so.
+  // A fingerprint learned on first use does NOT switch the check off (only one entered by the user
+  // does): a certificate trusted once on HTSP must not make Kodi's HTTPS fetches (credentials in
+  // URLs) unverified.
+  const std::string manualFp = m_settings->GetTlsManualFingerprint();
+  if (m_settings->GetUseHTTPS() &&
+      (!m_settings->GetTlsVerify() || !m_settings->GetTlsTrustedPem().empty() || !manualFp.empty()))
+  {
+    url += "|verifypeer=false";
+    if ((m_settings->GetTlsVerify() || !manualFp.empty()) && !m_webTlsWarned.exchange(true))
+      Logger::Log(LogLevel::LEVEL_WARNING, "HTTPS fetches of images / recordings / streams by Kodi "
+                                           "cannot use the trusted certificate file (Kodi has "
+                                           "no CA file option): the server certificate is not "
+                                           "verified for them. Use a certificate of a CA known "
+                                           "to Kodi (advancedsettings cainfo) to avoid this");
+  }
+  return url;
+}
+
+std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(true, fmt, va);
+  va_end(va);
+  return url;
+}
+
+std::string HTSPConnection::GetTicketWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(false, fmt, va);
+  va_end(va);
   return url;
 }
 
@@ -312,6 +353,175 @@ void HTSPConnection::Disconnect()
 
   /* Signal all waiters and erase messages */
   AbortPendingRequests();
+}
+
+/*
+ * HTSP STARTTLS (tvheadend): hello, and if the server offers encryption ("tlsoptional" /
+ * "tlsrequired" in servercapability) startTLS, then the TLS handshake on the same socket. Runs
+ * before the receive loop and the registration thread, so the socket is used synchronously. No
+ * credentials are sent here.
+ *
+ * Returns false on failure (error: reason for the log / notification, tlsFailure: it is an
+ * encryption problem, not a plain connection problem).
+ */
+htsmsg_t* HTSPConnection::ReadPlainMessage(int timeoutMs)
+{
+  uint8_t lb[4];
+  if (m_socket->Read(&lb, 4, timeoutMs) != 4)
+    return nullptr;
+  const size_t len = (static_cast<size_t>(lb[0]) << 24) + (static_cast<size_t>(lb[1]) << 16) +
+                     (static_cast<size_t>(lb[2]) << 8) + lb[3];
+  if (len == 0 || len > 1024 * 1024)
+    return nullptr;
+  uint8_t* buf = static_cast<uint8_t*>(malloc(len));
+  if (!buf)
+    return nullptr;
+  size_t cnt = 0;
+  while (cnt < len)
+  {
+    const int64_t r = m_socket->Read(buf + cnt, static_cast<int64_t>(len - cnt), timeoutMs);
+    if (r <= 0)
+    {
+      free(buf);
+      return nullptr;
+    }
+    cnt += static_cast<size_t>(r);
+  }
+  return htsmsg_binary_deserialize(buf, len, buf); // frees buf
+}
+
+bool HTSPConnection::SendPlainMessage(htsmsg_t* msg)
+{
+  void* buf = nullptr;
+  size_t len = 0;
+  const int e = htsmsg_binary_serialize(msg, &buf, &len, -1);
+  htsmsg_destroy(msg);
+  if (e < 0)
+    return false;
+  const int64_t c = m_socket->Write(buf, static_cast<int64_t>(len));
+  free(buf);
+  return c == static_cast<int64_t>(len);
+}
+
+bool HTSPConnection::NegotiateEncryption(std::string& error, bool& tlsFailure)
+{
+  const Encryption mode = m_settings->GetEncryption();
+  tlsFailure = false;
+  if (mode == Encryption::OFF)
+    return true;
+#ifndef HTS_ENABLE_TLS
+  if (mode == Encryption::REQUIRED)
+  {
+    error = "encryption is required, but this build has no TLS support";
+    tlsFailure = true;
+    return false;
+  }
+  Logger::Log(LogLevel::LEVEL_INFO, "this build has no TLS support, continuing unencrypted");
+  return true;
+#endif
+
+  const int timeout = m_settings->GetResponseTimeout();
+  htsmsg_t* msg = htsmsg_create_map();
+  htsmsg_add_str(msg, "method", "hello");
+  htsmsg_add_str(msg, "clientname", "Kodi Media Center");
+  htsmsg_add_u32(msg, "htspversion", HTSP_CLIENT_VERSION);
+  if (!SendPlainMessage(msg))
+  {
+    error = "failed to send hello";
+    return false;
+  }
+  msg = ReadPlainMessage(timeout);
+  if (!msg)
+  {
+    error = "no reply to hello";
+    return false;
+  }
+  bool offered = false;
+  if (htsmsg_t* cap = htsmsg_get_list(msg, "servercapability"))
+  {
+    htsmsg_field_t* f = nullptr;
+    HTSMSG_FOREACH(f, cap)
+    {
+      if (f->hmf_type == HMF_STR &&
+          (!strcmp(f->hmf_str, "tlsoptional") || !strcmp(f->hmf_str, "tlsrequired")))
+        offered = true;
+    }
+  }
+  htsmsg_destroy(msg);
+
+  if (!offered)
+  {
+    if (mode == Encryption::REQUIRED)
+    {
+      error = "encryption is required, but the server does not offer it (tvheadend: enable HTSP "
+              "encryption)";
+      tlsFailure = true;
+      return false;
+    }
+    Logger::Log(LogLevel::LEVEL_INFO,
+                "the server does not offer encryption, continuing unencrypted");
+    return true;
+  }
+
+  msg = htsmsg_create_map();
+  htsmsg_add_str(msg, "method", "startTLS");
+  if (!SendPlainMessage(msg))
+  {
+    error = "failed to send startTLS";
+    return false;
+  }
+  msg = ReadPlainMessage(timeout);
+  if (!msg)
+  {
+    error = "no reply to startTLS";
+    return false;
+  }
+  const char* err = htsmsg_get_str(msg, "error");
+  if (err)
+  {
+    error = std::string("the server refused startTLS: ") + err;
+    tlsFailure = true;
+    htsmsg_destroy(msg);
+    return false;
+  }
+  htsmsg_destroy(msg);
+
+  if (!m_socket->StartTls(m_settings->GetConnectTimeout()))
+  {
+    error = m_socket->GetLastError();
+    tlsFailure = true;
+    return false;
+  }
+  Logger::Log(LogLevel::LEVEL_INFO,
+              "connection encrypted (TLS), server certificate SHA-256 fingerprint %s",
+              m_socket->GetPeerFingerprint().c_str());
+
+  // trust on first use ("if offered", no fingerprint / trusted file): pin the certificate that did
+  // not verify, later connections then require exactly this certificate
+  std::string reason;
+  const std::string learned = m_socket->GetLearnedFingerprint(&reason);
+  if (!learned.empty())
+  {
+    if (m_settings->StoreTlsFingerprint(learned))
+    {
+      Logger::Log(LogLevel::LEVEL_INFO,
+                  "server certificate not verified (%s): trusted on first use, fingerprint %s "
+                  "stored (compare it with the one in the tvheadend web UI)",
+                  reason.c_str(), learned.c_str());
+      kodi::QueueFormattedNotification(QUEUE_INFO, kodi::addon::GetLocalizedString(30537).c_str(),
+                                       learned.c_str());
+    }
+    else
+    {
+      Logger::Log(LogLevel::LEVEL_WARNING,
+                  "server certificate not verified (%s): trusted on first use, fingerprint %s "
+                  "could not be saved, pinned for this session only",
+                  reason.c_str(), learned.c_str());
+      kodi::QueueFormattedNotification(
+          QUEUE_WARNING, kodi::addon::GetLocalizedString(30538).c_str(), learned.c_str());
+    }
+  }
+  return true;
 }
 
 /*
@@ -716,7 +926,13 @@ void HTSPConnection::Process()
         delete m_socket;
 
       m_connListener.Disconnected();
-      m_socket = new TCPSocket(host, port);
+      TlsConfig tls;
+      tls.fingerprint = m_settings->GetTlsFingerprint();
+      tls.verify = m_settings->GetTlsVerify();
+      tls.trustedPem = m_settings->GetTlsTrustedPem();
+      tls.caBundle = kodi::vfs::TranslateSpecialProtocol("special://xbmc/system/certs/cacert.pem");
+      tls.trustOnFirstUse = m_settings->GetEncryption() == Encryption::IF_OFFERED;
+      m_socket = new TCPSocket(host, port, tls);
       m_ready = false;
       if (m_challenge)
       {
@@ -738,7 +954,12 @@ void HTSPConnection::Process()
 
     if (!log)
     {
-      Logger::Log(LogLevel::LEVEL_DEBUG, "connecting to %s:%d", host.c_str(), port);
+      Logger::Log(LogLevel::LEVEL_DEBUG, "connecting to %s:%d%s", host.c_str(), port,
+                  m_settings->GetEncryption() == Encryption::OFF
+                      ? ""
+                      : (m_settings->GetEncryption() == Encryption::REQUIRED
+                             ? " (encryption required)"
+                             : " (encryption if offered)"));
       log = true;
     }
     else
@@ -760,10 +981,34 @@ void HTSPConnection::Process()
 
     /* Connect */
     Logger::Log(LogLevel::LEVEL_TRACE, "waiting for connection...");
-    if (!m_socket->Open(timeout))
+    std::string failReason;
+    bool tlsFailure = false;
+    bool opened = m_socket->Open(timeout);
+    if (opened && !NegotiateEncryption(failReason, tlsFailure))
+    {
+      m_socket->Shutdown();
+      m_socket->Close();
+      opened = false;
+      if (!tlsFailure)
+        Logger::Log(LogLevel::LEVEL_ERROR, "HTSP handshake with %s:%d failed: %s", host.c_str(),
+                    port, failReason.c_str());
+    }
+    if (!opened)
     {
       /* Unable to connect */
-      Logger::Log(LogLevel::LEVEL_ERROR, "unable to connect to %s:%d", host.c_str(), port);
+      if (tlsFailure)
+      {
+        Logger::Log(LogLevel::LEVEL_ERROR, "encrypted connection to %s:%d failed: %s", host.c_str(),
+                    port, failReason.c_str());
+        if (failReason != m_lastTlsError) // one notification per distinct reason, not one per retry
+        {
+          m_lastTlsError = failReason;
+          kodi::QueueFormattedNotification(
+              QUEUE_ERROR, kodi::addon::GetLocalizedString(30529).c_str(), failReason.c_str());
+        }
+      }
+      else if (failReason.empty())
+        Logger::Log(LogLevel::LEVEL_ERROR, "unable to connect to %s:%d", host.c_str(), port);
       SetState(PVR_CONNECTION_STATE_SERVER_UNREACHABLE);
 
       // Retry a few times with a short interval, after that with the default timeout
@@ -776,6 +1021,7 @@ void HTSPConnection::Process()
     }
 
     Logger::Log(LogLevel::LEVEL_DEBUG, "connected");
+    m_lastTlsError.clear();
     log = false;
     retryAttempt = 0;
 

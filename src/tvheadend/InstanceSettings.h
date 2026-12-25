@@ -9,6 +9,7 @@
 
 #include "kodi/AddonBase.h"
 
+#include <mutex>
 #include <string>
 
 namespace tvheadend
@@ -16,6 +17,14 @@ namespace tvheadend
 /**
    * Represents the current addon instance settings
    */
+/// HTSP encryption (STARTTLS, tvheadend#2408)
+enum class Encryption
+{
+  OFF = 0, ///< never start TLS
+  IF_OFFERED = 1, ///< start TLS if the server offers it (default)
+  REQUIRED = 2 ///< fail if the server does not offer it
+};
+
 class InstanceSettings
 {
 public:
@@ -32,8 +41,28 @@ public:
   std::string GetHostname() const { return m_strHostname; }
   const char* GetConstCharHostname() const { return m_strHostname.c_str(); }
   int GetPortHTSP() const { return m_iPortHTSP; }
-  int GetPortHTTP() const { return m_iPortHTTP; }
+  /// HTTPS on: the HTTPS port (tvheadend's own HTTPS listener); else the plain HTTP port
+  int GetPortHTTP() const { return m_bUseHTTPS ? m_iPortHTTPS : m_iPortHTTP; }
+  /// https:// for all HTTP URLs (WHEP, tickets, recordings, images)
   bool GetUseHTTPS() const { return m_bUseHTTPS; }
+  /// HTSP encryption (STARTTLS)
+  Encryption GetEncryption() const { return m_encryption; }
+  bool GetTlsVerify() const { return m_bTlsVerify; }
+  /// PEM file of the trusted (self-signed / private CA) server certificate, empty: Kodi's CA bundle
+  std::string GetTlsTrustedPem() const { return m_strTlsTrustedPem; }
+  /// SHA-256 fingerprint of the HTSP server certificate to pin (empty: verify the certificate)
+  std::string GetTlsFingerprint() const
+  {
+    std::lock_guard<std::mutex> lock(m_tlsFpMutex);
+    return m_strTlsFingerprint;
+  }
+  /// The fingerprint was entered by the user (not learned on first use): only then are Kodi's HTTPS
+  /// fetches not verified
+  std::string GetTlsManualFingerprint() const;
+  /// Trust on first use: pin the fingerprint of the server certificate (in memory and in the
+  /// instance settings).
+  /// @return true if it was saved, false if it is pinned for this session only
+  bool StoreTlsFingerprint(const std::string& fingerprint);
   std::string GetUsername() const { return m_strUsername; }
   std::string GetPassword() const { return m_strPassword; }
   std::string GetWolMac() const { return m_strWolMac; }
@@ -45,6 +74,17 @@ public:
   bool GetAutorecUseRegEx() const { return m_bAutorecUseRegEx; }
   std::string GetStreamingProfile() const { return m_strStreamingProfile; }
   bool GetStreamingHTTP() const { return m_bUseHTTPStreaming; }
+  int GetStreamingTransport() const { return m_iStreamingTransport; } // 0 = HTSP, 1 = WHEP
+  bool GetPretunerEnabled() const { return m_bPretunerEnabled; }
+  bool WhepBandwidthAdaptation() const { return m_bWhepBandwidthAdaptation; }
+  bool WhepOfferH265() const { return m_bWhepOfferH265; }
+  bool WhepAudioTracks() const { return m_bWhepAudioTracks; }
+  std::string WhepAudioLang() const { return m_strWhepAudioLang; }
+#ifdef HTS_ENABLE_WHEP
+  bool UseWHEP() const { return m_iStreamingTransport == 1; }
+#else
+  bool UseWHEP() const { return false; } // built without WebRTC (ENABLE_WHEP=OFF): always HTSP
+#endif
   int GetDvrPriority() const { return m_iDvrPriority; }
   int GetDvrDupdetect() const { return m_iDvrDupdetect; }
   int GetDvrLifetime(bool asEnum = false) const;
@@ -81,6 +121,7 @@ private:
   void SetAutorecUseRegEx(bool value) { m_bAutorecUseRegEx = value; }
   void SetStreamingProfile(const std::string& value) { m_strStreamingProfile = value; }
   void SetStreamingHTTP(bool value) { m_bUseHTTPStreaming = value; }
+  void SetStreamingTransport(int value) { m_iStreamingTransport = value; }
   void SetDvrPriority(int value) { m_iDvrPriority = value; }
   void SetDvrLifetime(int value) { m_iDvrLifetime = value; }
   void SetDvrDupdetect(int value) { m_iDvrDupdetect = value; }
@@ -94,6 +135,7 @@ private:
    * Read/Set values according to definition in settings.xml
    */
   std::string ReadStringSetting(const std::string& key, const std::string& def) const;
+  void MigrateSettings();
   int ReadIntSetting(const std::string& key, int def) const;
   bool ReadBoolSetting(const std::string& key, bool def) const;
 
@@ -109,6 +151,15 @@ private:
   int m_iPortHTSP;
   int m_iPortHTTP;
   bool m_bUseHTTPS;
+  Encryption m_encryption = Encryption::IF_OFFERED;
+  std::string m_strTlsFingerprint; ///< guarded by m_tlsFpMutex (trust on first use)
+  /// fingerprint learned on first use (hidden setting); m_strTlsFingerprint differs from it:
+  /// entered by the user
+  std::string m_strTlsFingerprintLearned; ///< guarded by m_tlsFpMutex
+  mutable std::mutex m_tlsFpMutex;
+  int m_iPortHTTPS = 9443;
+  bool m_bTlsVerify = true;
+  std::string m_strTlsTrustedPem;
   std::string m_strUsername;
   std::string m_strPassword;
   std::string m_strWolMac;
@@ -121,6 +172,13 @@ private:
   bool m_bAutorecUseRegEx;
   std::string m_strStreamingProfile;
   bool m_bUseHTTPStreaming;
+  int m_iStreamingTransport = 0;
+  /// offer H.265 besides H.264 (the server then passes HEVC channels through)
+  bool m_bWhepOfferH265 = true;
+  /// false: no transport-cc / REMB feedback (server never adapts the bitrate)
+  bool m_bWhepBandwidthAdaptation = true;
+  bool m_bWhepAudioTracks = true; ///< true: all audio tracks (m-lines), false: the best one only
+  std::string m_strWhepAudioLang;
   int m_iDvrPriority;
   int m_iDvrLifetime;
   int m_iDvrDupdetect;
