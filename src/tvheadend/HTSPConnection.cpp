@@ -173,11 +173,14 @@ bool IsIPv6NumericHost(const std::string& str)
 std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
 {
   // Generate the authentication string (user:pass@)
-  std::string auth = m_settings->GetUsername();
-  if (!(auth.empty() || m_settings->GetPassword().empty()))
-    auth += ":" + m_settings->GetPassword();
-  if (!auth.empty())
+  std::string auth;
+  if (!m_settings->GetUsername().empty())
+  {
+    auth = kodi::network::URLEncode(m_settings->GetUsername());
+    if (!m_settings->GetPassword().empty())
+      auth += ":" + kodi::network::URLEncode(m_settings->GetPassword());
     auth += "@";
+  }
 
   const char* proto = m_settings->GetUseHTTPS() ? "https" : "http";
   bool isIPv6 = IsIPv6NumericHost(m_settings->GetHostname());
