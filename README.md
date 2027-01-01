@@ -31,3 +31,18 @@ the addon will be available as a system addon.
 
 * [Kodi's PVR user support](https://forum.kodi.tv/forumdisplay.php?fid=167)
 * [Kodi's PVR development support](https://forum.kodi.tv/forumdisplay.php?fid=136)
+
+## Encryption (HTSP STARTTLS) and HTTPS
+
+*Encryption (HTSP)* uses STARTTLS as implemented by tvheadend/tvheadend#2408: after `hello` the client sends
+`startTLS` if the server lists `tlsoptional` or `tlsrequired` in `servercapability` and runs a TLS 1.2+ handshake on the
+same connection (the HTSP port). *If offered by the server* (default) encrypts when the server offers it, *Required*
+fails if it does not (no credentials are sent unencrypted), *Off* never encrypts. The certificate chain and host name
+(SAN / CN, IP SANs, SNI) are verified against Kodi's CA bundle; for a self-signed server or a private CA select its
+certificate (PEM) in *Trusted certificate*, or enter the SHA-256 fingerprint shown in the tvheadend web UI
+(`AB:CD:...`) in *Server certificate fingerprint*, which replaces the chain and host name checks (pinning).
+*Verify server certificate* off accepts any certificate. A failed handshake is logged and notified.
+
+HTTP (HTTP channel streams, images) is not covered by #2408: enable *Use HTTPS* and set the *HTTPS port* (default
+9443, tvheadend/tvheadend#2516) to use https:// for it. Kodi's own HTTP stack cannot use a CA file: for these fetches
+its peer check is switched off for the server when a trusted PEM or fingerprint is set or the verification is off.
