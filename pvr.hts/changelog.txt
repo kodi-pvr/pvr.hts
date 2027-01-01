@@ -1,3 +1,7 @@
+v23.0.1
+- Fix a crash when the connection to the Tvheadend server is re-established while the TV guide is loading
+- Fix channel icons and HTTP streams not loading when the user name or password contains special characters
+
 23.0.0
 - Initial Kodi v23 Q release
 
