@@ -170,11 +170,11 @@ bool IsIPv6NumericHost(const std::string& str)
 
 } // unnamed namespace
 
-std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+std::string HTSPConnection::BuildWebURL(bool credentials, const char* fmt, va_list va) const
 {
   // Generate the authentication string (user:pass@)
   std::string auth;
-  if (!m_settings->GetUsername().empty())
+  if (credentials && !m_settings->GetUsername().empty())
   {
     auth = kodi::network::URLEncode(m_settings->GetUsername());
     if (!m_settings->GetPassword().empty())
@@ -188,14 +188,27 @@ std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
       "%s://%s%s%s%s:%d", proto, auth.c_str(), isIPv6 ? "[" : "", m_settings->GetHostname().c_str(),
       isIPv6 ? "]" : "", m_settings->GetPortHTTP());
 
-  va_list va;
-
   std::lock_guard<std::recursive_mutex> lock(m_mutex);
-  va_start(va, fmt);
   url += m_webRoot;
   url += kodi::tools::StringUtils::FormatV(fmt, va);
-  va_end(va);
+  return url;
+}
 
+std::string HTSPConnection::GetWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(true, fmt, va);
+  va_end(va);
+  return url;
+}
+
+std::string HTSPConnection::GetTicketWebURL(const char* fmt, ...) const
+{
+  va_list va;
+  va_start(va, fmt);
+  std::string url = BuildWebURL(false, fmt, va);
+  va_end(va);
   return url;
 }
 
